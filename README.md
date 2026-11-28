@@ -106,16 +106,16 @@ max_depth = 5
 
 ## Keys (TUI)
 
-| Key                    | Action                    |
-| ---------------------- | ------------------------- |
-| `↑` / `↓`              | move selection            |
-| `PgUp` / `PgDn`        | jump 10 rows              |
-| `Home` / `End`         | jump to first / last      |
-| `←` / `→`              | fold / unfold a worktree group |
-| any printable char     | narrow the fuzzy filter   |
-| `Backspace`            | shrink the filter         |
-| `Enter`                | pick and `cd`             |
-| `Esc` / `Ctrl-C`       | quit without picking      |
+| Key                | Action                                     |
+| ------------------ | ------------------------------------------ |
+| `↑` / `↓`          | move selection                             |
+| `PgUp` / `PgDn`    | jump 10 rows                               |
+| `Home` / `End`     | jump to first / last                       |
+| `←` / `→`          | fold / unfold a worktree group             |
+| any printable char | narrow the fuzzy filter                    |
+| `Backspace`        | shrink the filter                          |
+| `Enter`            | pick and `cd`                              |
+| `Esc` / `Ctrl-C`   | quit without picking                       |
 
 The filter is a case-insensitive subsequence match across REPO, ORG,
 BRANCH, and AUTHOR — typing `bsv` matches `billing-svc`, typing your
@@ -123,21 +123,38 @@ own name narrows to repos you touched last.
 
 ## Worktrees
 
-A repository with linked worktrees is drawn as a tree: the main checkout is
-the header row and each linked worktree is a child under it (`├─`, `└─`).
-Repositories without worktrees stay plain rows. A bare repository's header
-shows `(bare)` as its branch; Enter on it goes to the bare directory, and
-Enter on a child goes to that worktree.
+A repository with worktrees is one row with its worktrees nested under it:
 
-- **Filter:** a header that matches shows all its children. A header that
-  does not match but has matching children stays as a dimmed context row with
-  only those children. Typing and Backspace select the first real match.
+```
+REPO            BRANCH   STATUS
+billing-svc     main     clean
+├─ hotfix       hotfix   1 changed
+└─ release-2    release  clean
+```
+
+Repositories without worktrees stay plain rows. Enter on the header goes to
+the main checkout, Enter on a child goes to that worktree.
+
+- **Where worktrees come from:** `git worktree list`, so worktrees outside the
+  scan root and in hidden directories are shown. Deleted (prunable) worktrees
+  are not. A worktree is only listed if it points back to its repository (see
+  [SECURITY.md](SECURITY.md)). This needs git 2.36 or newer.
+- **Bare repositories:** shown as a header with `(bare)` as its branch. It is
+  selectable; Enter goes to the bare directory.
+- **Child labels:** a child is labelled by its directory name. When that name
+  repeats the header's name, it is labelled by its branch instead.
+- **Filter:** a header that matches shows all its children. A header that does
+  not match but has matching children stays as a dimmed context row above only
+  those children. The counter counts matches, not context rows.
+- **Selection while typing:** typing and Backspace select the first match.
+  When Backspace empties the filter, the selection stays on the same item (or
+  on its repository if that is folded), or on the first row if there is none.
 - **Folding:** groups start expanded. `←` on an expanded header folds it to
   `name (+N)`; on a child it jumps to the header (press `←` again to fold).
   `→` unfolds a folded header, or on an expanded header moves to its first
-  child. Folds last for the session only.
-- While a filter is active, folds are ignored so no match is hidden; they
-  apply again when the filter is cleared.
+  child. Folds last for the session only and are ignored while a filter is
+  active, so no match is hidden; they apply again when the filter is cleared.
+  The footer shows the fold hint only when some repository has worktrees.
 
 ## Performance
 
@@ -152,8 +169,8 @@ POSIX/fish shell snippets.
 ## Non-TTY fallback
 
 If stderr isn't a TTY (piped, in a script, etc.) `git-nav` falls back
-to printing a plain table and reading a number on stdin — the original
-Python-era behavior.
+to printing a plain table (worktrees drawn as the same tree, every row
+numbered) and reading a number on stdin — the original Python-era behavior.
 
 ## Development
 
