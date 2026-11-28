@@ -49,7 +49,7 @@ Keep a Changelog format. Put user-visible changes under `[Unreleased]`.
 2. Update CHANGELOG.
 3. Hardener review.
 4. User's explicit approval of the action list.
-5. Tag `vX.Y.Z`; the release workflow builds the tarballs and checksums. Build provenance attestation is planned (task 1.8); there is no attest step today.
+5. Tag `vX.Y.Z`; the release workflow builds the tarballs and checksums. The workflow also attests build provenance for the tarballs; verify a download with `gh attestation verify <tarball> --repo oskarizu/git-nav-rs`.
 6. `cargo publish --locked`. First check that the crates.io token is crate-scoped, has the `publish-update` scope and hasn't expired.
 
 ## Decisions
