@@ -48,3 +48,18 @@ pub fn commit_file(dir: &Path, name: &str, content: &str) {
     git(dir, &["add", name]);
     git(dir, &["commit", "-q", "-m", "add file"]);
 }
+
+/// `git worktree add -b <branch> <dest>` from `main`.
+pub fn worktree_add(main: &Path, dest: &Path, branch: &str) {
+    git(
+        main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            dest.to_str().unwrap(),
+        ],
+    );
+}

@@ -83,7 +83,10 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
         return Err(anyhow::anyhow!("root does not exist: {}", root.display()));
     }
 
-    let repos = scanner::find_repos(&root, cfg.max_depth);
+    let repos: Vec<PathBuf> = scanner::find_repos(&root, cfg.max_depth)
+        .into_iter()
+        .map(|d| d.path)
+        .collect();
     if repos.is_empty() {
         eprintln!(
             "No git repos found under {}",
