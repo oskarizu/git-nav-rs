@@ -75,7 +75,10 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
 
     let repos = scanner::find_repos(&root, cfg.depth);
     if repos.is_empty() {
-        eprintln!("No git repos found under {}", root.display());
+        eprintln!(
+            "No git repos found under {}",
+            ui::render::sanitize(&root.display().to_string())
+        );
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -88,7 +91,7 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
     let selection = if stderr_is_tty {
         ui::tui::select(&infos)?
     } else {
-        ui::render::print_table(&infos);
+        ui::render::print_table(&infos, &mut io::stderr().lock())?;
         prompt_number(&infos)?
     };
 
@@ -99,12 +102,14 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
     let path = &infos[idx].path;
     if stdout_is_tty {
         eprintln!();
-        eprintln!("Selected: {path}");
+        eprintln!("Selected: {}", ui::render::sanitize(path));
         eprintln!();
         eprintln!("cd didn't happen because git-nav was run directly.");
         eprintln!("Install the shell wrapper once with:  git-nav --install-shell");
         eprintln!("Or eval it in your rc file:           eval \"$(git-nav --init zsh)\"");
     } else {
+        // Raw on purpose: the shell wrapper `cd`s into exactly this path, so it
+        // must not be sanitised. stdout is captured, never shown to the terminal.
         println!("{path}");
     }
     Ok(ExitCode::SUCCESS)

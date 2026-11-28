@@ -9,6 +9,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Security
 
+- Control characters in repo names, branches, authors and paths are no longer
+  passed to the terminal in the fallback list and messages.
 - Scanned repos' local config can no longer run commands through
   `core.fsmonitor` or log signature verification (`log.showSignature` with
   `gpg.program`).

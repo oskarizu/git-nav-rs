@@ -31,13 +31,13 @@ cargo test --locked
 - stdout carries only the selected path or informational output (the `gnav` wrapper captures it).
 - The TUI draws on stderr.
 - Terminal state is always restored via RAII guards.
-- Every git call goes through `git_cmd()` (once it exists, phase 1 task 1.2).
-- Repo-derived strings (branch names, authors, paths, subjects) are sanitised before printing to a terminal outside ratatui (planned, task 1.5).
+- Every git call goes through `git_cmd()`.
+- Repo-derived strings (branch names, authors, paths, subjects) are sanitised before printing to a terminal outside ratatui (`ui::render::sanitize`). Never sanitise the stdout path the wrapper `cd`s into.
 
 ## Tests
 
 - Never mutate process env (`set_var`/`remove_var`) (planned, task 2.1; `config.rs` and `shell.rs` tests still do today).
-- Run git in tests through the isolated helper: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `-c commit.gpgsign=false`, `init -b main` (planned, task 1.1).
+- Run git in tests through the isolated helper: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `-c commit.gpgsign=false`, `init -b main` (`tests/common`).
 
 ## Changelog
 
