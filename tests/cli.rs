@@ -257,6 +257,88 @@ fn main_with_worktrees_numbers_header_then_children() {
 }
 
 #[test]
+fn printed_numbers_select_the_row_they_label() {
+    let (_t, root) = root();
+    let app = root.join("app");
+    make_repo(&app);
+    common::commit_file(&app, "f.txt", "x");
+    common::worktree_add(&app, &root.join("wt-a"), "feat-a");
+    common::worktree_add(&app, &root.join("wt-b"), "feat-b");
+    let seed = root.join("seed");
+    make_repo(&seed);
+    common::commit_file(&seed, "f.txt", "x");
+    let bare = root.join("lib.git");
+    common::git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            seed.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    common::git(
+        &bare,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "w",
+            root.join("lib-w").to_str().unwrap(),
+            "main",
+        ],
+    );
+    let solo = root.join("solo");
+    make_repo(&solo);
+    common::commit_file(&solo, "f.txt", "x");
+    // "seed" is a single repo as well; keep it in the expectations.
+
+    let tee = "\u{251c}\u{2500}";
+    let elbow = "\u{2514}\u{2500}";
+    let want: Vec<(String, PathBuf)> = vec![
+        ("app".into(), app),
+        (format!("{tee} wt-a"), root.join("wt-a")),
+        (format!("{elbow} wt-b"), root.join("wt-b")),
+        ("lib.git".into(), bare),
+        (format!("{elbow} lib-w"), root.join("lib-w")),
+        ("seed".into(), seed),
+        ("solo".into(), solo),
+    ];
+
+    let o = run_root(&root, &[], "\n");
+    let err = stderr(&o);
+    let rows: Vec<(usize, String, bool)> = err
+        .lines()
+        .filter_map(|l| {
+            let c = common::table_cells(l)?;
+            let has_prefix = l.split_whitespace().nth(1) != Some(c[1]);
+            let label = if has_prefix {
+                let p = l.split_whitespace().nth(1).unwrap();
+                format!("{p} {}", c[1])
+            } else {
+                c[1].to_string()
+            };
+            Some((c[0].parse().unwrap(), label, l.contains("(bare)")))
+        })
+        .collect();
+    assert_eq!(rows.len(), want.len(), "{err}");
+    for (i, (n, label, bare_shown)) in rows.iter().enumerate() {
+        assert_eq!(*n, i + 1, "{err}");
+        assert_eq!(*bare_shown, label == "lib.git", "{err}");
+        let (want_label, want_path) = &want[i];
+        assert_eq!(label, want_label, "{err}");
+        let o = run_root(&root, &[], &format!("{n}\n"));
+        assert_eq!(
+            stdout(&o),
+            format!("{}\n", want_path.display()),
+            "#{n} {label}"
+        );
+    }
+}
+
+#[test]
 fn selection_follows_case_insensitive_name_order() {
     let (_t, root) = root();
     // Case-insensitive by name: alpha, Bravo, charlie (byte order would put

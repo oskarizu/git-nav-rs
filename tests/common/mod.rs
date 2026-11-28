@@ -83,3 +83,17 @@ pub fn info_for(path: &Path) -> git_nav::git::RepoInfo {
         .remove(0)
         .main
 }
+
+/// Cells of a fallback-table row (`#` first), or `None` for non-row lines.
+/// The tree prefix (`├─`/`└─`) is its own whitespace token in the REPO
+/// column; it is dropped so the indices match the flat layout:
+/// `# NAME ORG BRANCH AUTHOR SHA STATUS...`.
+pub fn table_cells(line: &str) -> Option<Vec<&str>> {
+    let mut c: Vec<&str> = line.split_whitespace().collect();
+    if c.get(1)
+        .is_some_and(|t| matches!(*t, "\u{251c}\u{2500}" | "\u{2514}\u{2500}"))
+    {
+        c.remove(1);
+    }
+    (c.len() >= 7 && c[0].parse::<usize>().is_ok()).then_some(c)
+}

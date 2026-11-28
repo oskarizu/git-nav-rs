@@ -88,15 +88,13 @@ fn prefixes_labels_and_paths_for_every_row_kind() {
 }
 
 #[test]
-fn fallback_numbering_matches_row_order_and_has_no_prefix() {
+fn fallback_numbering_matches_row_order_and_shows_prefix() {
     let g = mixed();
     let mut buf = Vec::new();
     print_table(&g, &mut buf, false).unwrap();
     let text = String::from_utf8(buf).unwrap();
-    assert!(
-        !text.contains('\u{251c}') && !text.contains('\u{2514}'),
-        "{text}"
-    );
+    assert!(text.contains("\u{251c}\u{2500} feat/x"), "{text}");
+    assert!(text.contains("\u{2514}\u{2500} lib-main"), "{text}");
     let nums: Vec<&str> = text
         .lines()
         .skip(2)

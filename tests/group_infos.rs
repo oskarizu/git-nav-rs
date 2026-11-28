@@ -125,10 +125,7 @@ impl Env {
 fn rows(o: &Output) -> Vec<(String, String)> {
     String::from_utf8_lossy(&o.stderr)
         .lines()
-        .filter_map(|l| {
-            let c: Vec<&str> = l.split_whitespace().collect();
-            (c.len() >= 7 && c[0].parse::<usize>().is_ok()).then(|| (c[1].into(), c[2].into()))
-        })
+        .filter_map(|l| common::table_cells(l).map(|c| (c[1].into(), c[2].into())))
         .collect()
 }
 
@@ -252,11 +249,7 @@ impl Env {
 fn full_rows(o: &Output) -> Vec<(String, String, String)> {
     String::from_utf8_lossy(&o.stderr)
         .lines()
-        .filter_map(|l| {
-            let c: Vec<&str> = l.split_whitespace().collect();
-            (c.len() >= 7 && c[0].parse::<usize>().is_ok())
-                .then(|| (c[1].into(), c[2].into(), c[3].into()))
-        })
+        .filter_map(|l| common::table_cells(l).map(|c| (c[1].into(), c[2].into(), c[3].into())))
         .collect()
 }
 
