@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use unicode_width::UnicodeWidthStr;
 
 use crate::git::RepoInfo;
+use crate::ui::rows::visible_rows;
 
 const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
@@ -49,10 +50,11 @@ pub fn sanitize(s: &str) -> Cow<'_, str> {
 /// Print the fallback table. SGR colour codes are emitted only when `color` is set.
 pub fn print_table(infos: &[RepoInfo], out: &mut impl Write, color: bool) -> io::Result<()> {
     let headers = ["#", "REPO", "ORG", "BRANCH", "AUTHOR", "SHA", "STATUS"];
-    let rows: Vec<[String; 7]> = infos
+    let rows: Vec<[String; 7]> = visible_rows(infos, "")
         .iter()
         .enumerate()
-        .map(|(i, info)| {
+        .map(|(i, row)| {
+            let info = &infos[row.info_idx];
             [
                 (i + 1).to_string(),
                 sanitize(&info.name).into_owned(),

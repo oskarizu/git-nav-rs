@@ -148,8 +148,9 @@ fn prompt_number(infos: &[git::RepoInfo]) -> Option<PathBuf> {
     if choice.is_empty() {
         return None;
     }
+    let rows = ui::rows::visible_rows(infos, "");
     match choice.parse::<usize>() {
-        Ok(n) if (1..=infos.len()).contains(&n) => Some(infos[n - 1].path.clone()),
+        Ok(n) if (1..=rows.len()).contains(&n) => Some(infos[rows[n - 1].info_idx].path.clone()),
         _ => {
             eprintln!("Invalid selection.");
             None

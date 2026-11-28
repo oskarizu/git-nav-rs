@@ -3,4 +3,5 @@
 
 pub mod fuzzy;
 pub mod render;
+pub mod rows;
 pub mod tui;

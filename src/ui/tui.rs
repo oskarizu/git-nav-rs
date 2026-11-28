@@ -18,8 +18,8 @@ use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::git::RepoInfo;
-use crate::ui::fuzzy;
 use crate::ui::render::sanitize;
+use crate::ui::rows::visible_rows;
 
 /// Chrome rows around the table (filter line + table header line + hint).
 const CHROME_ROWS: u16 = 4;
@@ -192,7 +192,10 @@ impl<'a> App<'a> {
 
     /// Recompute the filtered list and keep the selection in range.
     fn refilter(&mut self) {
-        self.filtered = apply_filter(self.infos, &self.filter);
+        self.filtered = visible_rows(self.infos, &self.filter)
+            .into_iter()
+            .map(|row| row.info_idx)
+            .collect();
         clamp_selection(&mut self.table_state, self.filtered.len());
     }
 }
@@ -289,23 +292,6 @@ fn filter_char(code: KeyCode, modifiers: KeyModifiers) -> Option<char> {
         KeyCode::Char(c) if (modifiers - KeyModifiers::SHIFT).is_empty() => Some(c),
         _ => None,
     }
-}
-
-fn apply_filter(infos: &[RepoInfo], filter: &str) -> Vec<usize> {
-    if filter.is_empty() {
-        return (0..infos.len()).collect();
-    }
-    infos
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| {
-            fuzzy::matches(filter, &r.name)
-                || fuzzy::matches(filter, &r.org)
-                || fuzzy::matches(filter, &r.branch)
-                || fuzzy::matches(filter, &r.author)
-        })
-        .map(|(i, _)| i)
-        .collect()
 }
 
 fn clamp_selection(state: &mut TableState, len: usize) {
@@ -512,34 +498,6 @@ mod tests {
             org: org.into(),
             author: author.into(),
         }
-    }
-
-    #[test]
-    fn empty_filter_returns_all() {
-        let infos = vec![ri("a", "o", "main", "-"), ri("b", "o", "main", "-")];
-        assert_eq!(apply_filter(&infos, ""), vec![0, 1]);
-    }
-
-    #[test]
-    fn filter_matches_name_org_or_branch() {
-        let infos = vec![
-            ri("api-gateway", "acme", "main", "-"),
-            ri("billing-svc", "acme", "feat/x", "-"),
-            ri("website", "personal", "main", "-"),
-        ];
-        assert_eq!(apply_filter(&infos, "bill"), vec![1]);
-        assert_eq!(apply_filter(&infos, "person"), vec![2]);
-        assert_eq!(apply_filter(&infos, "feat"), vec![1]);
-    }
-
-    #[test]
-    fn filter_matches_author() {
-        let infos = vec![
-            ri("api-gateway", "acme", "main", "Oscar García"),
-            ri("billing-svc", "acme", "feat/x", "Ada Lovelace"),
-        ];
-        assert_eq!(apply_filter(&infos, "oscar"), vec![0]);
-        assert_eq!(apply_filter(&infos, "ada"), vec![1]);
     }
 
     #[test]
