@@ -186,6 +186,8 @@ jobs:
     environment: crates-io
     permissions:
       contents: read
+      # OIDC token exchanged with crates.io Trusted Publishing for a
+      # short-lived publish token (revoked by the action's post step).
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
