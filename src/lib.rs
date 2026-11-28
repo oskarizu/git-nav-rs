@@ -10,6 +10,7 @@
 pub mod cli;
 pub mod config;
 pub mod git;
+pub mod model;
 pub mod scanner;
 pub mod shell;
 pub mod ui;
@@ -83,10 +84,8 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
         return Err(anyhow::anyhow!("root does not exist: {}", root.display()));
     }
 
-    let repos: Vec<PathBuf> = scanner::find_repos(&root, cfg.max_depth)
-        .into_iter()
-        .map(|d| d.path)
-        .collect();
+    let groups = model::build_groups(scanner::find_repos(&root, cfg.max_depth), cfg.git_timeout());
+    let repos = model::flatten(&groups);
     if repos.is_empty() {
         eprintln!(
             "No git repos found under {}",

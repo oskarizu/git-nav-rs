@@ -39,6 +39,12 @@ submodules ignored, and inherited `GIT_DIR`-style environment variables
 removed. Terminal output derived from repo data (names, branches, authors,
 paths) is sanitised.
 
+Linked worktrees are listed (including ones outside the root) only when they
+point back to their repository: `<path>/.git` must be a file whose `gitdir:`
+resolves to a directory directly under the repository's `worktrees/`. A
+hostile repo cannot make `gnav` list or run `git` in an unrelated directory by
+forging `worktrees/*/gitdir`.
+
 Residual risk: `.gitattributes` filter drivers (`filter.<name>.clean` or
 `process`) defined in a repo's local config can still run during
 `git status`, as with any tool that runs `git status` (shell prompts, IDEs).

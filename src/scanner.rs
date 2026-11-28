@@ -49,7 +49,7 @@ pub enum CheckoutKind {
 /// Opened with `O_NONBLOCK` so a FIFO cannot block the scan, then the open
 /// handle is checked to be a regular file (no stat/open race). Symlinks are
 /// followed on purpose: a symlinked `.git` file or `commondir` works today.
-fn read_small(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn read_small(path: &Path) -> Option<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -69,7 +69,7 @@ fn canonical_or(p: PathBuf) -> PathBuf {
 }
 
 /// Extract the target of the first `gitdir:` line, if non-empty.
-fn parse_gitdir(content: &[u8]) -> Option<PathBuf> {
+pub(crate) fn parse_gitdir(content: &[u8]) -> Option<PathBuf> {
     content.split(|&b| b == b'\n').find_map(|line| {
         let rest = line.strip_prefix(b"gitdir:")?;
         let rest = rest.trim_ascii();

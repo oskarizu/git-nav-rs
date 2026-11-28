@@ -75,6 +75,18 @@ fn git_cmd(path: &Path) -> Command {
     cmd
 }
 
+/// Raw `git worktree list --porcelain -z` output for the repo containing
+/// `path`, or `None` on a timeout, a spawn failure or a non-zero exit (for
+/// example a git older than 2.36 that lacks `-z`).
+pub(crate) fn worktree_list(path: &Path, timeout: Option<Duration>) -> Option<Vec<u8>> {
+    let mut cmd = git_cmd(path);
+    cmd.args(["worktree", "list", "--porcelain", "-z"]);
+    match run_with_timeout(cmd, timeout) {
+        Run::Done(o) if o.status.success() => Some(o.stdout),
+        _ => None,
+    }
+}
+
 pub fn gather_infos(paths: &[PathBuf], timeout: Option<Duration>, status: bool) -> Vec<RepoInfo> {
     paths
         .par_iter()
