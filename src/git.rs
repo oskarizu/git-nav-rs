@@ -196,21 +196,26 @@ mod tests {
     }
 
     fn run_git(path: &std::path::Path, args: &[&str]) {
-        let ok = std::process::Command::new("git")
-            .arg("-C")
-            .arg(path)
+        let out = std::process::Command::new("git")
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
             .args(args)
-            .status()
-            .expect("git invoke")
-            .success();
-        assert!(ok, "git {args:?} failed in {path:?}");
+            .current_dir(path)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git invoke");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed in {path:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]
     fn get_repo_info_populates_author() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path();
-        run_git(path, &["init", "-q"]);
+        run_git(path, &["init", "-q", "-b", "main"]);
         run_git(path, &["config", "user.email", "test@example.com"]);
         run_git(path, &["config", "user.name", "Test Author"]);
         std::fs::write(path.join("f"), "hi").unwrap();

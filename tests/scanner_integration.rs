@@ -3,27 +3,10 @@
 //! dirs used in the unit tests.
 
 use std::fs;
-use std::process::Command;
 
 use tempfile::TempDir;
 
-fn git_init(path: &std::path::Path) {
-    let status = Command::new("git")
-        .args(["init", "-q", "-b", "main"])
-        .current_dir(path)
-        .status()
-        .expect("git init failed to spawn");
-    assert!(status.success(), "git init failed");
-    // Set a local identity so `git commit` works without touching the
-    // user's global git config.
-    for (k, v) in [("user.email", "test@example.com"), ("user.name", "Test")] {
-        let _ = Command::new("git")
-            .args(["-C"])
-            .arg(path)
-            .args(["config", "--local", k, v])
-            .status();
-    }
-}
+mod common;
 
 #[test]
 fn scan_then_gather_infos_returns_expected_repo() {
@@ -32,7 +15,7 @@ fn scan_then_gather_infos_returns_expected_repo() {
 
     let repo = root.join("my-repo");
     fs::create_dir(&repo).unwrap();
-    git_init(&repo);
+    common::init_repo(&repo);
     fs::write(repo.join("README.md"), "hello").unwrap();
 
     let repos = git_nav::scanner::find_repos(root, 4);
