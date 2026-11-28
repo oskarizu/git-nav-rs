@@ -89,7 +89,7 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
     }
 
     let mut infos = git::gather_infos(&repos);
-    infos.sort_by_key(|a| a.name.to_lowercase());
+    infos.sort_by_cached_key(|a| a.name.to_lowercase());
 
     let stdout_is_tty = io::stdout().is_terminal();
     let stderr_is_tty = io::stderr().is_terminal();
@@ -98,7 +98,7 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
         ui::tui::select(&infos)?
     } else {
         ui::render::print_table(&infos, &mut io::stderr().lock())?;
-        prompt_number(&infos)?
+        prompt_number(&infos)
     };
 
     let Some(idx) = selection else {
@@ -121,22 +121,22 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn prompt_number(infos: &[git::RepoInfo]) -> Result<Option<usize>> {
+fn prompt_number(infos: &[git::RepoInfo]) -> Option<usize> {
     eprint!("\nSelect # to cd into (Enter to quit): ");
     io::stderr().flush().ok();
     let mut input = String::new();
     if io::stdin().read_line(&mut input).is_err() {
-        return Ok(None);
+        return None;
     }
     let choice = input.trim();
     if choice.is_empty() {
-        return Ok(None);
+        return None;
     }
     match choice.parse::<usize>() {
-        Ok(n) if n >= 1 && n <= infos.len() => Ok(Some(n - 1)),
+        Ok(n) if (1..=infos.len()).contains(&n) => Some(n - 1),
         _ => {
             eprintln!("Invalid selection.");
-            Ok(None)
+            None
         }
     }
 }

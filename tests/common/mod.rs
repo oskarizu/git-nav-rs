@@ -25,7 +25,8 @@ pub fn git_output(dir: &Path, args: &[&str]) -> String {
         .expect("git failed to spawn");
     assert!(
         out.status.success(),
-        "git {args:?} failed in {dir:?}: {}",
+        "git {args:?} failed in {}: {}",
+        dir.display(),
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_string()

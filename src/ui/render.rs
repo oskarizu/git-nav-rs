@@ -65,7 +65,7 @@ pub fn print_table(infos: &[RepoInfo], out: &mut impl Write) -> io::Result<()> {
             .join("  ")
     };
 
-    let header_row: Vec<String> = headers.iter().map(|s| s.to_string()).collect();
+    let header_row: Vec<String> = headers.iter().map(ToString::to_string).collect();
     writeln!(out, "{BOLD}{}{RESET}", format_row(&header_row))?;
     writeln!(
         out,

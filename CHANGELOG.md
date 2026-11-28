@@ -16,6 +16,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- Ctrl- and Alt-modified keys no longer type into the filter.
 - Non-UTF-8 command-line arguments no longer panic.
 - An empty or relative `XDG_CONFIG_HOME` is now ignored, per the XDG spec,
   instead of producing a config path relative to the current directory.

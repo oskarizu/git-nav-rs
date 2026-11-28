@@ -213,6 +213,25 @@ fn selection_follows_case_insensitive_name_order() {
 }
 
 #[test]
+fn same_name_repos_in_different_parents_sort_deterministically() {
+    let (_t, root) = root();
+    for n in ["a/foo", "b/foo", "c/foo", "d/Foo"] {
+        make_repo(&root.join(n));
+    }
+    let want: Vec<String> = ["a/foo", "b/foo", "c/foo", "d/Foo"]
+        .iter()
+        .map(|n| format!("{}\n", root.join(n).display()))
+        .collect();
+    for _ in 0..10 {
+        for (i, w) in want.iter().enumerate() {
+            let o = run_root(&root, &["--depth", "2"], &format!("{}\n", i + 1));
+            assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+            assert_eq!(&stdout(&o), w);
+        }
+    }
+}
+
+#[test]
 fn invalid_selection_exits_zero_with_message_and_empty_stdout() {
     let (_t, root) = root();
     make_repo(&root.join("alpha"));

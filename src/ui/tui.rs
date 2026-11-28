@@ -68,6 +68,8 @@ impl StdoutToTty {
         use std::os::unix::io::AsRawFd;
 
         io::stdout().flush().ok();
+        // SAFETY: `dup` has no memory-safety preconditions; it returns a new
+        // fd (checked for < 0 below) that this struct then owns.
         let saved = unsafe { libc::dup(libc::STDOUT_FILENO) };
         if saved < 0 {
             return Err(io::Error::last_os_error().into());
@@ -75,13 +77,19 @@ impl StdoutToTty {
         let tty = match OpenOptions::new().write(true).open("/dev/tty") {
             Ok(f) => f,
             Err(e) => {
+                // SAFETY: `saved` is a valid fd we own from `dup` above and
+                // is not used again after this close.
                 unsafe { libc::close(saved) };
                 return Err(e.into());
             }
         };
+        // SAFETY: `tty` is open for the duration of the call, so its raw fd
+        // is valid, and STDOUT_FILENO is a valid target; `dup2` atomically
+        // replaces it. `tty` closing afterwards does not affect the copy.
         let rc = unsafe { libc::dup2(tty.as_raw_fd(), libc::STDOUT_FILENO) };
         if rc < 0 {
             let e = io::Error::last_os_error();
+            // SAFETY: `saved` is a valid fd we own and is not used again.
             unsafe { libc::close(saved) };
             return Err(e.into());
         }
@@ -94,6 +102,8 @@ impl Drop for StdoutToTty {
     fn drop(&mut self) {
         use std::io::Write as _;
         io::stdout().flush().ok();
+        // SAFETY: `self.saved` is the valid fd obtained in `install` and
+        // owned solely by this guard; it is closed exactly once, here.
         unsafe {
             libc::dup2(self.saved, libc::STDOUT_FILENO);
             libc::close(self.saved);
@@ -140,7 +150,8 @@ pub fn select(infos: &[RepoInfo]) -> crate::Result<Option<usize>> {
 }
 
 fn picker_height(term_h: u16, repo_count: usize) -> u16 {
-    let ideal = (repo_count as u16).saturating_add(CHROME_ROWS + 1);
+    let repo_rows = u16::try_from(repo_count).unwrap_or(u16::MAX);
+    let ideal = repo_rows.saturating_add(CHROME_ROWS + 1);
     let capped = ideal.clamp(MIN_HEIGHT, MAX_HEIGHT);
     let cap_by_term = term_h.saturating_sub(1).max(MIN_HEIGHT);
     capped.min(cap_by_term)
@@ -170,6 +181,11 @@ fn run_loop(
             continue;
         };
         if kind != KeyEventKind::Press {
+            continue;
+        }
+
+        if let Some(c) = filter_char(code, modifiers) {
+            filter.push(c);
             continue;
         }
 
@@ -204,9 +220,17 @@ fn run_loop(
             KeyCode::Backspace => {
                 filter.pop();
             }
-            KeyCode::Char(c) => filter.push(c),
             _ => {}
         }
+    }
+}
+
+/// The character a key press types into the filter, if any. Ctrl- and
+/// Alt-modified chars are commands, not text.
+fn filter_char(code: KeyCode, modifiers: KeyModifiers) -> Option<char> {
+    match code {
+        KeyCode::Char(c) if (modifiers - KeyModifiers::SHIFT).is_empty() => Some(c),
+        _ => None,
     }
 }
 
@@ -240,9 +264,13 @@ fn move_selection(state: &mut TableState, delta: i32, len: usize) {
     if len == 0 {
         return;
     }
-    let cur = state.selected().unwrap_or(0) as i32;
-    let next = (cur + delta).clamp(0, len as i32 - 1) as usize;
-    state.select(Some(next));
+    let cur = state.selected().unwrap_or(0);
+    let next = if delta < 0 {
+        cur.saturating_sub(delta.unsigned_abs() as usize)
+    } else {
+        cur.saturating_add(delta.unsigned_abs() as usize)
+    };
+    state.select(Some(next.min(len - 1)));
 }
 
 fn draw(
@@ -451,6 +479,29 @@ mod tests {
         assert_eq!(picker_height(50, 10), 10 + CHROME_ROWS + 1);
         // large: clamped at MAX
         assert_eq!(picker_height(50, 100), MAX_HEIGHT);
+    }
+
+    #[test]
+    fn picker_height_does_not_wrap_on_huge_counts() {
+        assert_eq!(picker_height(50, 70_000), MAX_HEIGHT);
+        assert_eq!(picker_height(50, usize::MAX), MAX_HEIGHT);
+    }
+
+    #[test]
+    fn filter_char_ignores_ctrl_and_alt() {
+        let none = KeyModifiers::NONE;
+        assert_eq!(filter_char(KeyCode::Char('u'), none), Some('u'));
+        assert_eq!(
+            filter_char(KeyCode::Char('U'), KeyModifiers::SHIFT),
+            Some('U')
+        );
+        assert_eq!(filter_char(KeyCode::Char('u'), KeyModifiers::CONTROL), None);
+        assert_eq!(filter_char(KeyCode::Char('x'), KeyModifiers::ALT), None);
+        assert_eq!(
+            filter_char(KeyCode::Char('x'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+            None
+        );
+        assert_eq!(filter_char(KeyCode::Enter, none), None);
     }
 
     #[test]

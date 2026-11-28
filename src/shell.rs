@@ -106,7 +106,7 @@ pub fn install(shell_override: Option<&str>) -> crate::Result<PathBuf> {
     Ok(rc)
 }
 
-fn with_path(path: &Path, what: &str, e: io::Error) -> io::Error {
+fn with_path(path: &Path, what: &str, e: &io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{what} {}: {e}", path.display()))
 }
 
@@ -125,11 +125,11 @@ fn sibling(target: &Path, suffix: &str) -> PathBuf {
 fn install_into(rc: &Path, block: &str) -> io::Result<()> {
     let target = match fs::symlink_metadata(rc) {
         Ok(m) if m.file_type().is_symlink() => {
-            fs::canonicalize(rc).map_err(|e| with_path(rc, "cannot resolve symlink", e))?
+            fs::canonicalize(rc).map_err(|e| with_path(rc, "cannot resolve symlink", &e))?
         }
         Ok(_) => rc.to_path_buf(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => rc.to_path_buf(),
-        Err(e) => return Err(with_path(rc, "cannot stat", e)),
+        Err(e) => return Err(with_path(rc, "cannot stat", &e)),
     };
 
     let existing = match fs::read(&target) {
@@ -137,11 +137,11 @@ fn install_into(rc: &Path, block: &str) -> io::Result<()> {
             with_path(
                 &target,
                 "cannot read",
-                io::Error::new(io::ErrorKind::InvalidData, e),
+                &io::Error::new(io::ErrorKind::InvalidData, e),
             )
         })?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(with_path(&target, "cannot read", e)),
+        Err(e) => return Err(with_path(&target, "cannot read", &e)),
     };
 
     let updated = replace_or_append(existing.as_deref().unwrap_or(""), block);
@@ -150,7 +150,7 @@ fn install_into(rc: &Path, block: &str) -> io::Result<()> {
     }
 
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| with_path(parent, "cannot create", e))?;
+        fs::create_dir_all(parent).map_err(|e| with_path(parent, "cannot create", &e))?;
     }
 
     // Backup and temp file get the rc's own permission bits from the start, so
@@ -164,7 +164,7 @@ fn install_into(rc: &Path, block: &str) -> io::Result<()> {
     if let Some(prev) = &existing {
         let bak = sibling(&target, ".git-nav.bak");
         write_with_mode(&bak, prev.as_bytes(), mode)
-            .map_err(|e| with_path(&bak, "cannot write backup", e))?;
+            .map_err(|e| with_path(&bak, "cannot write backup", &e))?;
     }
 
     let tmp = sibling(&target, ".git-nav.tmp");
@@ -177,7 +177,7 @@ fn install_into(rc: &Path, block: &str) -> io::Result<()> {
     })();
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
-        return Err(with_path(&target, "cannot write", e));
+        return Err(with_path(&target, "cannot write", &e));
     }
     Ok(())
 }
@@ -195,7 +195,7 @@ fn mode_bits(_: &fs::Metadata) -> u32 {
 
 /// Write `data` to a brand-new file at `path` with `mode`. Any existing entry
 /// (a leftover file, or a planted symlink, which is removed rather than
-/// followed) is deleted first, and `create_new` (O_EXCL) refuses to follow or
+/// followed) is deleted first, and `create_new` (`O_EXCL`) refuses to follow or
 /// reuse anything that appears in between.
 #[cfg(unix)]
 fn write_with_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
@@ -523,6 +523,7 @@ mod tests {
     #[test]
     fn install_unreadable_rc_aborts_untouched() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: `geteuid` takes no arguments and cannot fail.
         if unsafe { libc::geteuid() } == 0 {
             return; // root ignores file modes
         }

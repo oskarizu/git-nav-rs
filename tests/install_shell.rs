@@ -59,6 +59,7 @@ fn invalid_utf8_aborts_untouched_and_names_file() {
 
 #[test]
 fn mode_000_aborts_untouched() {
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
@@ -152,6 +153,7 @@ fn dangling_symlink_errors_and_writes_nothing() {
 
 #[test]
 fn readonly_dir_leaves_original_and_no_tmp() {
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
@@ -291,8 +293,8 @@ fn adv_crlf() {
     assert!(run(t.path()).status.success());
     let out = fs::read_to_string(&rc).unwrap();
     eprintln!("CRLF OUT: {out:?}");
-    assert!(out.starts_with("a"));
-    assert!(out.contains("z"));
+    assert!(out.starts_with('a'));
+    assert!(out.contains('z'));
     assert_eq!(count(&out, S), 1);
     assert!(!out.contains("OLD-BLOCK-BODY"));
 }
@@ -338,6 +340,7 @@ fn noop_path_still_errors_on_invalid_utf8_with_installed_block() {
 
 #[test]
 fn noop_path_still_errors_on_unreadable_with_installed_block() {
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
@@ -494,6 +497,7 @@ fn dangling_bak_symlink_creates_nothing_at_target() {
 
 #[test]
 fn readonly_dir_0500_with_0600_rc_errors_cleanly() {
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
