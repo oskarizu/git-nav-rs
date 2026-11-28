@@ -10,7 +10,14 @@ const MARKER_START: &str = "# >>> git-nav shell integration >>>";
 const MARKER_END: &str = "# <<< git-nav shell integration <<<";
 
 pub fn init_snippet(shell: &str) -> String {
-    let exe = current_exe();
+    let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("git-nav"));
+    init_snippet_for(shell, &exe)
+}
+
+/// Build the wrapper snippet for `shell` with `exe` as the quoted executable.
+pub fn init_snippet_for(shell: &str, exe: &Path) -> String {
+    let fish = shell == "fish";
+    let exe = quote_exe(exe, fish);
     match shell {
         "fish" => format!(
             r#"function gnav
@@ -47,10 +54,19 @@ end
     }
 }
 
-fn current_exe() -> String {
-    env::current_exe()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| "git-nav".into())
+/// Quote `exe` as a single shell word. POSIX: single quotes with `'` written
+/// as `'\''`. fish: single quotes with `\` and `'` backslash-escaped.
+///
+/// A non-UTF-8 path is converted lossily (invalid bytes become U+FFFD) rather
+/// than failing; such an install is unusual and the snippet stays valid.
+fn quote_exe(exe: &Path, fish: bool) -> String {
+    let raw = exe.to_string_lossy();
+    let body = if fish {
+        raw.replace('\\', "\\\\").replace('\'', "\\'")
+    } else {
+        raw.replace('\'', "'\\''")
+    };
+    format!("'{body}'")
 }
 
 /// Idempotently append (or refresh) the wrapper function in the user's rc
@@ -206,6 +222,102 @@ mod tests {
         assert!(init_snippet("zsh").contains("gnav"));
         assert!(init_snippet("bash").contains("gnav"));
         assert!(init_snippet("fish").contains("function gnav"));
+    }
+
+    const WEIRD: &str = "/tmp/it's a $dir/git-nav";
+    const WEIRD_BS: &str = "/tmp/it's a \\ $dir/git-nav";
+
+    fn have(shell: &str) -> bool {
+        let ok = std::process::Command::new(shell)
+            .arg("--version")
+            .output()
+            .is_ok();
+        if !ok {
+            eprintln!("skipping {shell} checks: not installed");
+        }
+        ok
+    }
+
+    fn syntax_check(shell: &str, flag: &str, snippet: &str) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(shell)
+            .arg(flag)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(snippet.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{shell} {flag} failed: {}\n{snippet}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn quote_exe_exact() {
+        let p = Path::new(WEIRD);
+        assert_eq!(quote_exe(p, false), r"'/tmp/it'\''s a $dir/git-nav'");
+        assert_eq!(quote_exe(p, true), r"'/tmp/it\'s a $dir/git-nav'");
+        let b = Path::new(WEIRD_BS);
+        assert_eq!(quote_exe(b, true), r"'/tmp/it\'s a \\ $dir/git-nav'");
+        assert_eq!(quote_exe(b, false), r"'/tmp/it'\''s a \ $dir/git-nav'");
+    }
+
+    #[test]
+    fn snippet_contains_quoted_exe_and_no_bare_exe() {
+        for (shell, fish) in [("bash", false), ("zsh", false), ("fish", true)] {
+            let s = init_snippet_for(shell, Path::new(WEIRD));
+            let q = quote_exe(Path::new(WEIRD), fish);
+            assert!(s.contains(&format!("{q} ")), "{shell}:\n{s}");
+            assert!(!s.replace(&q, "").contains("git-nav"), "{shell}:\n{s}");
+        }
+    }
+
+    #[test]
+    fn snippets_pass_syntax_checks() {
+        for p in [WEIRD, WEIRD_BS] {
+            for (shell, flag) in [("bash", "-n"), ("zsh", "-n"), ("fish", "--no-execute")] {
+                if have(shell) {
+                    syntax_check(shell, flag, &init_snippet_for(shell, Path::new(p)));
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snippets_run_the_exact_path() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+        let tmp = tempfile::tempdir().unwrap();
+        // Directory name carries a quote, spaces, `$` and a backslash.
+        let dir = tmp.path().join("it's a $HOME \\ dir");
+        fs::create_dir(&dir).unwrap();
+        let exe = dir.join("git-nav");
+        fs::write(&exe, "#!/bin/sh\nprintf 'ran:%s' \"$0\"\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        for shell in ["bash", "zsh", "fish"] {
+            if !have(shell) {
+                continue;
+            }
+            let script = format!("{}\ngnav --version\n", init_snippet_for(shell, &exe));
+            let out = Command::new(shell).arg("-c").arg(&script).output().unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                format!("ran:{}", exe.display()),
+                "{shell}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     #[test]

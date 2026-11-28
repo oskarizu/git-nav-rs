@@ -15,6 +15,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - `--install-shell` no longer overwrites an unreadable rc file (non-UTF-8 or
   permission errors abort untouched), keeps symlinked rc files as symlinks,
   writes atomically, and saves a `.git-nav.bak` backup of the previous content.
+- The executable path is now quoted in the generated shell function, so paths
+  with spaces or shell metacharacters work and cannot run code.
 
 ### Changed
 
