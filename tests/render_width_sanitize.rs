@@ -1,7 +1,8 @@
 //! Task 2.6 verification: sanitize ranges and table alignment.
 use std::borrow::Cow;
 
-use git_nav::git::RepoInfo;
+use git_nav::git::{GroupInfo, RepoInfo};
+use git_nav::model::CheckoutRole;
 use git_nav::ui::render::{print_table, sanitize, strip_ansi, vlen};
 use unicode_width::UnicodeWidthStr;
 
@@ -21,7 +22,14 @@ fn info(name: &str) -> RepoInfo {
 }
 
 fn table(names: &[&str]) -> String {
-    let infos: Vec<RepoInfo> = names.iter().map(|n| info(n)).collect();
+    let infos: Vec<GroupInfo> = names
+        .iter()
+        .map(|n| GroupInfo {
+            main: info(n),
+            main_role: CheckoutRole::Main,
+            worktrees: Vec::new(),
+        })
+        .collect();
     let mut buf = Vec::new();
     print_table(&infos, &mut buf, false).unwrap();
     String::from_utf8(buf).unwrap()

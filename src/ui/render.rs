@@ -5,7 +5,7 @@ use std::io::{self, Write};
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::git::RepoInfo;
+use crate::git::{GroupInfo, RepoInfo};
 use crate::ui::rows::visible_rows;
 
 const RESET: &str = "\x1b[0m";
@@ -47,17 +47,18 @@ pub fn sanitize(s: &str) -> Cow<'_, str> {
     )
 }
 
-/// Print the fallback table. SGR colour codes are emitted only when `color` is set.
-pub fn print_table(infos: &[RepoInfo], out: &mut impl Write, color: bool) -> io::Result<()> {
+/// Print the fallback table, numbered like the TUI rows. SGR colour codes are
+/// emitted only when `color` is set. The tree prefix is not drawn here (F7).
+pub fn print_table(groups: &[GroupInfo], out: &mut impl Write, color: bool) -> io::Result<()> {
     let headers = ["#", "REPO", "ORG", "BRANCH", "AUTHOR", "SHA", "STATUS"];
-    let rows: Vec<[String; 7]> = visible_rows(infos, "")
+    let rows: Vec<[String; 7]> = visible_rows(groups, "")
         .iter()
         .enumerate()
         .map(|(i, row)| {
-            let info = &infos[row.info_idx];
+            let info = row.info(groups);
             [
                 (i + 1).to_string(),
-                sanitize(&info.name).into_owned(),
+                sanitize(&row.name(groups)).into_owned(),
                 sanitize(&info.org).into_owned(),
                 sanitize(&info.branch).into_owned(),
                 sanitize(&info.author).into_owned(),
@@ -199,7 +200,7 @@ mod tests {
             author: "x\x1b]0;pwn\x07y".into(),
         };
         let mut buf: Vec<u8> = Vec::new();
-        print_table(&[info], &mut buf, true).unwrap();
+        print_table(&[single(info)], &mut buf, true).unwrap();
         let text = String::from_utf8(buf).unwrap();
         assert!(!text.contains('\x07'));
         assert!(!text.contains("\x1b]0;"));
@@ -214,6 +215,14 @@ mod tests {
             assert!(body[..end].chars().all(|c| c.is_ascii_digit() || c == ';'));
         }
         assert!(escs > 0);
+    }
+
+    fn single(info: RepoInfo) -> GroupInfo {
+        GroupInfo {
+            main: info,
+            main_role: crate::model::CheckoutRole::Main,
+            worktrees: Vec::new(),
+        }
     }
 
     fn info(name: &str) -> RepoInfo {
@@ -233,7 +242,12 @@ mod tests {
 
     fn table(infos: &[RepoInfo], color: bool) -> String {
         let mut buf: Vec<u8> = Vec::new();
-        print_table(infos, &mut buf, color).unwrap();
+        print_table(
+            &infos.iter().cloned().map(single).collect::<Vec<_>>(),
+            &mut buf,
+            color,
+        )
+        .unwrap();
         String::from_utf8(buf).unwrap()
     }
 

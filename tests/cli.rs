@@ -233,6 +233,30 @@ fn single_repo_selection_prints_exactly_the_path() {
 }
 
 #[test]
+fn main_with_worktrees_numbers_header_then_children() {
+    let (_t, root) = root();
+    let main = root.join("proj");
+    make_repo(&main);
+    common::commit_file(&main, "f.txt", "x");
+    common::worktree_add(&main, &root.join("wt-one"), "feat-a");
+    common::worktree_add(&main, &root.join("wt-two"), "feat-b");
+
+    let o = run_root(&root, &[], "2\n");
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        o.stdout,
+        format!("{}\n", root.join("wt-one").display()).into_bytes()
+    );
+    let err = stderr(&o);
+    assert!(err.contains("wt-one") && err.contains("wt-two"), "{err}");
+
+    let o = run_root(&root, &[], "1\n");
+    assert_eq!(stdout(&o), format!("{}\n", main.display()));
+    let o = run_root(&root, &[], "3\n");
+    assert_eq!(stdout(&o), format!("{}\n", root.join("wt-two").display()));
+}
+
+#[test]
 fn selection_follows_case_insensitive_name_order() {
     let (_t, root) = root();
     // Case-insensitive by name: alpha, Bravo, charlie (byte order would put

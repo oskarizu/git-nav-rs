@@ -93,12 +93,8 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let mut infos = git::GroupInfo::flatten(git::gather_group_infos(
-        &groups,
-        cfg.git_timeout(),
-        cfg.status_enabled(),
-    ));
-    infos.sort_by_cached_key(|a| a.name.to_lowercase());
+    // The model already orders the groups (header name, case-insensitive).
+    let infos = git::gather_group_infos(&groups, cfg.git_timeout(), cfg.status_enabled());
 
     let stdout_is_tty = io::stdout().is_terminal();
     let stderr_is_tty = io::stderr().is_terminal();
@@ -142,7 +138,7 @@ fn write_selection(out: &mut impl Write, path: &Path) -> io::Result<()> {
     out.flush()
 }
 
-fn prompt_number(infos: &[git::RepoInfo]) -> Option<PathBuf> {
+fn prompt_number(infos: &[git::GroupInfo]) -> Option<PathBuf> {
     eprint!("\nSelect # to cd into (Enter to quit): ");
     io::stderr().flush().ok();
     let mut input = String::new();
@@ -155,7 +151,7 @@ fn prompt_number(infos: &[git::RepoInfo]) -> Option<PathBuf> {
     }
     let rows = ui::rows::visible_rows(infos, "");
     match choice.parse::<usize>() {
-        Ok(n) if (1..=rows.len()).contains(&n) => Some(infos[rows[n - 1].info_idx].path.clone()),
+        Ok(n) if (1..=rows.len()).contains(&n) => Some(rows[n - 1].path(infos).to_path_buf()),
         _ => {
             eprintln!("Invalid selection.");
             None

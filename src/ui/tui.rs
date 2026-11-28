@@ -17,9 +17,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use crate::git::RepoInfo;
+use crate::git::{GroupInfo, RepoInfo};
 use crate::ui::render::sanitize;
-use crate::ui::rows::visible_rows;
+use crate::ui::rows::{VisibleRow, total_rows, visible_rows};
 
 /// Chrome rows around the table (filter line + table header line + hint).
 const CHROME_ROWS: u16 = 4;
@@ -113,7 +113,7 @@ impl Drop for StdoutToTty {
     }
 }
 
-pub fn select(infos: &[RepoInfo]) -> crate::Result<Option<PathBuf>> {
+pub fn select(groups: &[GroupInfo]) -> crate::Result<Option<PathBuf>> {
     // Order matters: the stdout redirect must exist before ratatui's
     // first draw (which queries cursor position), and must outlive the
     // terminal guard so cleanup ANSI sequences also land on the tty.
@@ -122,7 +122,7 @@ pub fn select(infos: &[RepoInfo]) -> crate::Result<Option<PathBuf>> {
     let _guard = TerminalGuard::enter()?;
 
     let (_, term_h) = terminal::size().unwrap_or((80, 24));
-    let height = picker_height(term_h, infos.len());
+    let height = picker_height(term_h, visible_rows(groups, "").len());
 
     let backend = CrosstermBackend::new(io::stderr());
     let mut terminal = Terminal::with_options(
@@ -132,7 +132,7 @@ pub fn select(infos: &[RepoInfo]) -> crate::Result<Option<PathBuf>> {
         },
     )?;
 
-    let result = run_loop(&mut terminal, infos);
+    let result = run_loop(&mut terminal, groups);
     drop(terminal);
 
     // Reclaim the picker's rows so the shell prompt returns to the line
@@ -151,8 +151,8 @@ pub fn select(infos: &[RepoInfo]) -> crate::Result<Option<PathBuf>> {
     result
 }
 
-fn picker_height(term_h: u16, repo_count: usize) -> u16 {
-    let repo_rows = u16::try_from(repo_count).unwrap_or(u16::MAX);
+fn picker_height(term_h: u16, row_count: usize) -> u16 {
+    let repo_rows = u16::try_from(row_count).unwrap_or(u16::MAX);
     let ideal = repo_rows.saturating_add(CHROME_ROWS + 1);
     let capped = ideal.clamp(MIN_HEIGHT, MAX_HEIGHT);
     let cap_by_term = term_h.saturating_sub(1).max(MIN_HEIGHT);
@@ -161,11 +161,11 @@ fn picker_height(term_h: u16, repo_count: usize) -> u16 {
 
 /// Interactive picker state, independent of any terminal.
 struct App<'a> {
-    infos: &'a [RepoInfo],
+    groups: &'a [GroupInfo],
     filter: String,
     table_state: TableState,
-    /// Indices into `infos` that match `filter`, in display order.
-    filtered: Vec<usize>,
+    /// Rows that match `filter`, in display order.
+    filtered: Vec<VisibleRow>,
 }
 
 /// What the event loop should do after a key press.
@@ -177,11 +177,11 @@ enum Action {
 }
 
 impl<'a> App<'a> {
-    fn new(infos: &'a [RepoInfo]) -> Self {
+    fn new(groups: &'a [GroupInfo]) -> Self {
         let mut table_state = TableState::default();
         table_state.select(Some(0));
         let mut app = Self {
-            infos,
+            groups,
             filter: String::new(),
             table_state,
             filtered: Vec::new(),
@@ -192,10 +192,7 @@ impl<'a> App<'a> {
 
     /// Recompute the filtered list and keep the selection in range.
     fn refilter(&mut self) {
-        self.filtered = visible_rows(self.infos, &self.filter)
-            .into_iter()
-            .map(|row| row.info_idx)
-            .collect();
+        self.filtered = visible_rows(self.groups, &self.filter);
         clamp_selection(&mut self.table_state, self.filtered.len());
     }
 }
@@ -218,9 +215,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => Action::Quit,
         KeyCode::Enter => {
             if let Some(cur) = app.table_state.selected()
-                && let Some(&idx) = app.filtered.get(cur)
+                && let Some(row) = app.filtered.get(cur)
             {
-                Action::Select(app.infos[idx].path.clone())
+                Action::Select(row.path(app.groups).to_path_buf())
             } else {
                 Action::None
             }
@@ -263,9 +260,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
 
 fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stderr>>,
-    infos: &[RepoInfo],
+    groups: &[GroupInfo],
 ) -> crate::Result<Option<PathBuf>> {
-    let mut app = App::new(infos);
+    let mut app = App::new(groups);
 
     loop {
         terminal.draw(|f| draw(f, &mut app))?;
@@ -326,7 +323,7 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         ])
         .split(f.area());
 
-    let counter = format!("{}/{}", app.filtered.len(), app.infos.len());
+    let counter = format!("{}/{}", app.filtered.len(), total_rows(app.groups));
     let filter_line = Paragraph::new(Line::from(vec![
         Span::styled(" filter: ", Style::default().fg(Color::DarkGray)),
         Span::styled(
@@ -355,7 +352,7 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     let rows: Vec<Row> = app
         .filtered
         .iter()
-        .map(|&i| build_row(&app.infos[i]))
+        .map(|row| build_row(row, app.groups))
         .collect();
 
     let table = Table::new(
@@ -402,9 +399,11 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     f.render_widget(hint, chunks[2]);
 }
 
-fn build_row(info: &RepoInfo) -> Row<'static> {
+fn build_row(row: &VisibleRow, groups: &[GroupInfo]) -> Row<'static> {
+    let info = row.info(groups);
+    let repo = Cell::from(sanitize(&row.label(groups)).into_owned());
     Row::new(vec![
-        Cell::from(sanitize(&info.name).into_owned()),
+        repo,
         Cell::from(sanitize(&info.org).into_owned()).style(Style::default().fg(Color::Blue)),
         Cell::from(sanitize(&info.branch).into_owned()).style(Style::default().fg(Color::Magenta)),
         Cell::from(sanitize(&info.author).into_owned()).style(Style::default().fg(Color::Gray)),
@@ -446,7 +445,9 @@ fn status_line(info: &RepoInfo) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::CheckoutRole;
     use ratatui::backend::TestBackend;
+    use unicode_width::UnicodeWidthStr;
 
     const EXPECTED_80X12: &[&str] = &[
         " filter: ▏  3/3",
@@ -498,6 +499,23 @@ mod tests {
             org: org.into(),
             author: author.into(),
         }
+    }
+
+    fn single(info: RepoInfo) -> GroupInfo {
+        GroupInfo {
+            main: info,
+            main_role: CheckoutRole::Main,
+            worktrees: Vec::new(),
+        }
+    }
+
+    fn singles(infos: Vec<RepoInfo>) -> Vec<GroupInfo> {
+        infos.into_iter().map(single).collect()
+    }
+
+    /// Group index of each filtered row.
+    fn shown(app: &App) -> Vec<usize> {
+        app.filtered.iter().map(|r| r.group).collect()
     }
 
     #[test]
@@ -576,12 +594,12 @@ mod tests {
         }
     }
 
-    fn sample() -> Vec<RepoInfo> {
-        vec![
+    fn sample() -> Vec<GroupInfo> {
+        singles(vec![
             ri("api-gateway", "acme", "main", "Ada"),
             ri("billing-svc", "acme", "feat/x", "Bob"),
             ri("website", "personal", "main", "Cy"),
-        ]
+        ])
     }
 
     fn sel(app: &App) -> Option<usize> {
@@ -605,9 +623,11 @@ mod tests {
 
     #[test]
     fn page_keys_jump_ten_and_clamp() {
-        let infos: Vec<RepoInfo> = (0..25)
-            .map(|i| ri(&format!("r{i:02}"), "o", "main", "-"))
-            .collect();
+        let infos = singles(
+            (0..25)
+                .map(|i| ri(&format!("r{i:02}"), "o", "main", "-"))
+                .collect(),
+        );
         let mut app = App::new(&infos);
         handle_key(&mut app, key(KeyCode::PageDown));
         assert_eq!(sel(&app), Some(10));
@@ -659,12 +679,12 @@ mod tests {
         let mut app = App::new(&infos);
         type_str(&mut app, "a"); // matches api-gateway, acme (billing), personal...
         // Narrow to the two "main"-ish/acme rows deterministically.
-        let expected: Vec<usize> = app.filtered.clone();
+        let expected = shown(&app);
         assert!(expected.len() >= 2);
         handle_key(&mut app, key(KeyCode::Down));
         assert_eq!(sel(&app), Some(1));
-        let want = infos[expected[1]].path.clone();
-        assert_ne!(want, infos[0].path);
+        let want = infos[expected[1]].main.path.clone();
+        assert_ne!(want, infos[0].main.path);
         assert_eq!(
             handle_key(&mut app, key(KeyCode::Enter)),
             Action::Select(want)
@@ -676,7 +696,7 @@ mod tests {
         let infos = sample();
         let mut app = App::new(&infos);
         type_str(&mut app, "web");
-        assert_eq!(app.filtered, vec![2]);
+        assert_eq!(shown(&app), vec![2]);
         assert_eq!(
             handle_key(&mut app, key(KeyCode::Enter)),
             Action::Select(PathBuf::from("/tmp/website"))
@@ -717,7 +737,7 @@ mod tests {
         handle_key(&mut app, key(KeyCode::End));
         assert_eq!(sel(&app), Some(2));
         type_str(&mut app, "bill");
-        assert_eq!(app.filtered, vec![1]);
+        assert_eq!(shown(&app), vec![1]);
         assert_eq!(sel(&app), Some(0));
     }
 
@@ -731,7 +751,7 @@ mod tests {
             handle_key(&mut app, key(KeyCode::Backspace));
         }
         assert_eq!(app.filter, "");
-        assert_eq!(app.filtered, vec![0, 1, 2]);
+        assert_eq!(shown(&app), vec![0, 1, 2]);
         // Backspace on an empty filter is a no-op.
         handle_key(&mut app, key(KeyCode::Backspace));
         assert_eq!(app.filtered.len(), 3);
@@ -755,16 +775,24 @@ mod tests {
         let buf = terminal.backend().buffer();
         (0..h)
             .map(|y| {
-                (0..w)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
+                let mut line = String::new();
+                let mut skip = 0;
+                for x in 0..w {
+                    // A wide glyph's trailing cell holds a filler space.
+                    if skip > 0 {
+                        skip -= 1;
+                        continue;
+                    }
+                    let symbol = buf[(x, y)].symbol();
+                    skip = symbol.width().saturating_sub(1);
+                    line.push_str(symbol);
+                }
+                line.trim_end().to_string()
             })
             .collect()
     }
 
-    fn fixed() -> Vec<RepoInfo> {
+    fn fixed() -> Vec<GroupInfo> {
         let mut a = ri("api-gateway", "acme", "main", "Ada");
         a.dirty = 2;
         a.ahead = 1;
@@ -773,7 +801,7 @@ mod tests {
         let mut c = ri("broken", "-", "(error)", "-");
         c.sha = "-".into();
         c.status_ok = false;
-        vec![a, b, c]
+        singles(vec![a, b, c])
     }
 
     #[test]
@@ -794,14 +822,185 @@ mod tests {
         assert_eq!(got, want, "actual:\n{got}");
     }
 
+    fn wt(dir: &str, branch: &str) -> RepoInfo {
+        let mut i = ri(dir, "acme", branch, "Ada");
+        i.path = format!("/wt/{dir}").into();
+        i
+    }
+
+    fn group(main: RepoInfo, role: CheckoutRole, worktrees: Vec<RepoInfo>) -> GroupInfo {
+        GroupInfo {
+            main,
+            main_role: role,
+            worktrees,
+        }
+    }
+
+    fn with_two_worktrees() -> Vec<GroupInfo> {
+        vec![group(
+            ri("api", "acme", "main", "Ada"),
+            CheckoutRole::Main,
+            vec![wt("api-feat", "feat/x"), wt("api-fix", "fix/y")],
+        )]
+    }
+
+    fn bare_group() -> Vec<GroupInfo> {
+        let mut bare = ri("repo.git", "acme", "(bare)", "-");
+        bare.sha = "-".into();
+        bare.status_ok = false;
+        vec![group(
+            bare,
+            CheckoutRole::Bare,
+            vec![wt("main", "main"), wt("hotfix", "hotfix/1")],
+        )]
+    }
+
+    fn mixed() -> Vec<GroupInfo> {
+        let mut v = vec![single(ri("alpha", "acme", "main", "Bob"))];
+        v.extend(with_two_worktrees());
+        v.push(single(ri("zeta", "acme", "dev", "Cy")));
+        v
+    }
+
+    fn cjk() -> Vec<GroupInfo> {
+        vec![group(
+            ri("api", "acme", "main", "Ada"),
+            CheckoutRole::Main,
+            vec![wt("日本語ツリー", "feat/x"), wt("plain", "fix/y")],
+        )]
+    }
+
+    fn snap(groups: &[GroupInfo], w: u16, h: u16) -> String {
+        let mut app = App::new(groups);
+        render(&mut app, w, h).join("\n")
+    }
+
+    #[test]
+    fn render_group_with_two_worktrees() {
+        let got = snap(&with_two_worktrees(), 80, 9);
+        let want = [
+            " filter: ▏  3/3",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "  REPO              ORG         BRANCH       AUTHOR        SHA      STATUS",
+            "▶ api               acme        main         Ada           abc1234  clean",
+            "  ├─ api-feat       acme        feat/x       Ada           abc1234  clean",
+            "  └─ api-fix        acme        fix/y        Ada           abc1234  clean",
+            "",
+            "────────────────────────────────────────────────────────────────────────────────",
+            " ↑↓ move   type filter   enter cd   esc quit",
+        ]
+        .join("\n");
+        assert_eq!(got, want, "actual:\n{got}");
+    }
+
+    #[test]
+    fn render_bare_header_group() {
+        let got = snap(&bare_group(), 80, 9);
+        let want = [
+            " filter: ▏  3/3",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "  REPO              ORG         BRANCH       AUTHOR        SHA      STATUS",
+            "▶ repo.git          acme        (bare)       -             -        -",
+            "  ├─ main           acme        main         Ada           abc1234  clean",
+            "  └─ hotfix         acme        hotfix/1     Ada           abc1234  clean",
+            "",
+            "────────────────────────────────────────────────────────────────────────────────",
+            " ↑↓ move   type filter   enter cd   esc quit",
+        ]
+        .join("\n");
+        assert_eq!(got, want, "actual:\n{got}");
+    }
+
+    #[test]
+    fn render_mixed_80() {
+        let got = snap(&mixed(), 80, 10);
+        let want = [
+            " filter: ▏  5/5",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "  REPO              ORG         BRANCH       AUTHOR        SHA      STATUS",
+            "▶ alpha             acme        main         Bob           abc1234  clean",
+            "  api               acme        main         Ada           abc1234  clean",
+            "  ├─ api-feat       acme        feat/x       Ada           abc1234  clean",
+            "  └─ api-fix        acme        fix/y        Ada           abc1234  clean",
+            "  zeta              acme        dev          Cy            abc1234  clean",
+            "────────────────────────────────────────────────────────────────────────────────",
+            " ↑↓ move   type filter   enter cd   esc quit",
+        ]
+        .join("\n");
+        assert_eq!(got, want, "actual:\n{got}");
+    }
+
+    #[test]
+    fn render_mixed_120() {
+        let got = snap(&mixed(), 120, 10);
+        let want = [
+            " filter: ▏  5/5",
+            "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+            "  REPO                         ORG               BRANCH                 AUTHOR              SHA      STATUS",
+            "▶ alpha                        acme              main                   Bob                 abc1234  clean",
+            "  api                          acme              main                   Ada                 abc1234  clean",
+            "  ├─ api-feat                  acme              feat/x                 Ada                 abc1234  clean",
+            "  └─ api-fix                   acme              fix/y                  Ada                 abc1234  clean",
+            "  zeta                         acme              dev                    Cy                  abc1234  clean",
+            "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+            " ↑↓ move   type filter   enter cd   esc quit",
+        ]
+        .join("\n");
+        assert_eq!(got, want, "actual:\n{got}");
+    }
+
+    #[test]
+    fn render_cjk_worktree_aligns() {
+        let got = snap(&cjk(), 80, 9);
+        let want = [
+            " filter: ▏  3/3",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "  REPO              ORG         BRANCH       AUTHOR        SHA      STATUS",
+            "▶ api               acme        main         Ada           abc1234  clean",
+            "  ├─ 日本語ツリー   acme        feat/x       Ada           abc1234  clean",
+            "  └─ plain          acme        fix/y        Ada           abc1234  clean",
+            "",
+            "────────────────────────────────────────────────────────────────────────────────",
+            " ↑↓ move   type filter   enter cd   esc quit",
+        ]
+        .join("\n");
+        assert_eq!(got, want, "actual:\n{got}");
+    }
+
+    #[test]
+    fn enter_on_child_returns_worktree_path() {
+        let groups = with_two_worktrees();
+        let mut app = App::new(&groups);
+        handle_key(&mut app, key(KeyCode::Down));
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::Select(PathBuf::from("/wt/api-feat"))
+        );
+        handle_key(&mut app, key(KeyCode::Up));
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::Select(PathBuf::from("/tmp/api"))
+        );
+    }
+
+    #[test]
+    fn enter_on_bare_header_returns_bare_dir() {
+        let groups = bare_group();
+        let mut app = App::new(&groups);
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::Select(PathBuf::from("/tmp/repo.git"))
+        );
+    }
+
     #[test]
     fn render_sanitizes_repo_derived_cells() {
-        let infos = vec![ri(
+        let infos = singles(vec![ri(
             "ev\u{202e}il\u{200b}x",
             "o\u{202e}rg",
             "br\u{200b}anch",
             "au\u{202e}thor",
-        )];
+        )]);
         let mut app = App::new(&infos);
         let out = render(&mut app, 120, 8).join("\n");
         assert!(out.contains("ev\u{fffd}il\u{fffd}x"), "{out}");

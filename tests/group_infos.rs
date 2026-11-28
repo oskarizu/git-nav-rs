@@ -229,7 +229,8 @@ fn bare_header_gets_remote_call_but_no_status_or_log() {
     }
     assert_eq!(e.count("status"), 2);
     let r = rows(&o);
-    assert_eq!(r.len(), 2, "bare header is not in the flat list: {r:?}");
+    assert_eq!(r.len(), 3, "bare header and its 2 worktrees: {r:?}");
+    assert_eq!(r[0].0, "x.git", "{r:?}");
     assert!(r.iter().all(|(_, org)| org == "acme"), "{r:?}");
 }
 
