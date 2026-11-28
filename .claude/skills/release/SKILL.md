@@ -29,7 +29,7 @@ Run these yourself; abort on the first failure.
 5. The tag does not exist: `git tag -l vX.Y.Z` is empty and `git ls-remote --tags origin vX.Y.Z` is empty.
 6. The version is not on crates.io: `curl -s -o /dev/null -w '%{http_code}' -A 'git-nav-release-check' https://crates.io/api/v1/crates/git-nav/X.Y.Z` must print 404.
 7. The `crates-io` environment is protected. `gh api repos/oskarizu/git-nav-rs/environments/crates-io` must show a `required_reviewers` protection rule that includes `oskarizu` and a custom deployment branch/tag policy; `gh api repos/oskarizu/git-nav-rs/environments/crates-io/deployment-branch-policies` must include a tag policy `v*`. The environment must also report `can_admins_bypass: false` and `prevent_self_review: false` (the user is both tag pusher and reviewer). ABORT if the environment is missing, unprotected or has admin bypass on (GitHub auto-creates unprotected environments, so a missing rule means anyone could publish).
-8. Branch protection on `main` lists the required status checks, and an `enforcement: active` tag ruleset covering `refs/tags/v*` exists (read-only `gh api` GETs). ABORT if either is missing. The ruleset restricts tag creation with a repository-admin bypass, so the normal tag push in step 5 relies on that bypass; that is expected.
+8. Branch protection on `main` lists the required status checks, and an `enforcement: active` tag ruleset covering `refs/tags/v*` exists (read-only `gh api` GETs). ABORT if either is missing. The ruleset restricts tag creation with a repository-admin bypass, so the normal tag push in action list A (step 6) relies on that bypass; that is expected.
 9. The permission prompts this skill relies on exist: `jq -r '.permissions.ask[]' ~/.claude/settings.json` must include `Bash(git tag *)`, `Bash(git push *)`, `Bash(gh pr merge *)`, `Bash(gh api *pending_deployments*)`, `Bash(gh api *-X *)`, `Bash(gh run rerun *)` and `Bash(cargo publish *)`. ABORT if any is missing and tell the user which; never add them yourself from inside this skill.
 10. Tag signing is configured: `git config --get user.signingkey` is non-empty (step 5 creates a signed tag). ABORT otherwise.
 
@@ -102,7 +102,7 @@ Show the user this list verbatim with the run id:
 3. Run the post-release checks.
 4. Fast-forward local `main` to `origin/main` and delete the local `release/vX.Y.Z` branch.
 
-Send a "waiting for yes" status and wait for the user's yes in their own message. Then delegate to the shipper with the quoted yes and list B. The shipper reads the environment id from the pending_deployments GET, then runs exactly:
+Send a "waiting for yes" status and wait for the user's yes in their own message. Then delegate to the shipper with the quoted yes and list B. The shipper first GETs `repos/oskarizu/git-nav-rs/actions/runs/<id>` and checks `event` is `push`, `head_branch` is `vX.Y.Z`, `head_sha` is the tagged merge SHA and `path` is `.github/workflows/release.yml`; on any mismatch it stops. It then reads the environment id from the pending_deployments GET and runs exactly:
 
 `gh api -X POST repos/oskarizu/git-nav-rs/actions/runs/<id>/pending_deployments -F 'environment_ids[]=<env-id>' -f state=approved -f comment='approved by the user in the Claude session'`
 
