@@ -1,6 +1,7 @@
 //! Shell integration: emits and installs a `gnav` wrapper that captures
 //! the path git-nav prints on stdout and `cd`s into it.
 
+use anyhow::Context;
 use std::env;
 use std::fs;
 use std::io;
@@ -206,7 +207,7 @@ fn write_with_mode(path: &Path, data: &[u8], _mode: u32) -> io::Result<()> {
 }
 
 fn rc_file_from_env(shell: &str) -> crate::Result<PathBuf> {
-    let home = env::var("HOME")?;
+    let home = env::var("HOME").context("HOME is not set")?;
     rc_file_for(shell, Path::new(&home))
 }
 
@@ -215,7 +216,7 @@ fn rc_file_for(shell: &str, home: &Path) -> crate::Result<PathBuf> {
         "zsh" => home.join(".zshrc"),
         "bash" => home.join(".bashrc"),
         "fish" => home.join(".config/fish/config.fish"),
-        other => return Err(format!("unsupported shell: {other}").into()),
+        other => return Err(anyhow::anyhow!("unsupported shell: {other}")),
     };
     Ok(path)
 }

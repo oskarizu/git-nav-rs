@@ -12,16 +12,22 @@ pub mod scanner;
 pub mod shell;
 pub mod ui;
 
+use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use cli::{Command, ParsedArgs};
 
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type Result<T> = anyhow::Result<T>;
 
 pub fn run() -> Result<ExitCode> {
-    let args: Vec<String> = std::env::args().collect();
-    let parsed = cli::parse(&args)?;
+    run_with(std::env::args_os())
+}
+
+/// Like [`run`], with the arguments (program name first) supplied by the caller.
+pub fn run_with(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    let parsed = cli::parse(&args).map_err(anyhow::Error::msg)?;
 
     match parsed.command {
         Command::Help => {
@@ -70,7 +76,7 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
 
     let root = cfg.expanded_root();
     if !root.exists() {
-        return Err(format!("root does not exist: {}", root.display()).into());
+        return Err(anyhow::anyhow!("root does not exist: {}", root.display()));
     }
 
     let repos = scanner::find_repos(&root, cfg.depth);

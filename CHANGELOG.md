@@ -7,8 +7,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Changed
+
+- Error messages now include the file they refer to (e.g. config parse errors
+  name the config path).
+
 ### Fixed
 
+- Non-UTF-8 command-line arguments no longer panic.
 - An empty or relative `XDG_CONFIG_HOME` is now ignored, per the XDG spec,
   instead of producing a config path relative to the current directory.
 

@@ -6,8 +6,10 @@
 
 mod common;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -15,7 +17,14 @@ use tempfile::TempDir;
 
 /// Run the binary with an isolated HOME/XDG and the given stdin bytes.
 fn run(args: &[&str], stdin: &str) -> Output {
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    run_os(&args, stdin, |_| {})
+}
+
+/// Like `run`, with raw args and a hook that can prepare the isolated HOME.
+fn run_os(args: &[&OsStr], stdin: &str, prepare: impl FnOnce(&Path)) -> Output {
     let home = TempDir::new().unwrap();
+    prepare(home.path());
     let mut child = Command::new(env!("CARGO_BIN_EXE_git-nav"))
         .args(args)
         .env("HOME", home.path())
@@ -232,4 +241,84 @@ fn hidden_dirs_skipped_and_nested_repos_not_descended() {
     let o = run_root(&root, &[], "2\n");
     assert!(stderr(&o).contains("Invalid selection."));
     assert_eq!(stdout(&o), "");
+}
+
+#[test]
+fn corrupt_config_names_path_and_parsing() {
+    let (_t, root) = root();
+    let o = run_os(&[OsStr::new("--root"), root.as_os_str()], "", |home| {
+        let dir = home.join("xdg/git-nav");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), "root = [").unwrap();
+    });
+    assert_eq!(o.status.code(), Some(1));
+    let err = stderr(&o);
+    assert!(err.contains("xdg/git-nav/config.toml"), "{err}");
+    assert!(err.to_lowercase().contains("parse"), "{err}");
+    assert_eq!(stdout(&o), "");
+}
+
+#[test]
+fn non_utf8_root_does_not_panic() {
+    let o = run_os(
+        &[OsStr::new("--root"), OsStr::from_bytes(b"/tmp/\xff")],
+        "",
+        |_| {},
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("root does not exist"), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "");
+}
+
+#[test]
+fn non_utf8_unknown_argument_does_not_panic() {
+    let o = run_os(&[OsStr::from_bytes(b"--b\xffd")], "", |_| {});
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("unknown argument"), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "");
+}
+
+#[test]
+fn depth_must_be_a_number() {
+    let o = run(&["--depth", "abc"], "");
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("--depth expects a number, got abc"),
+        "{}",
+        stderr(&o)
+    );
+    assert_eq!(stdout(&o), "");
+}
+
+#[test]
+fn non_utf8_root_directory_with_repo_is_accepted() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let t = TempDir::new().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let root = base.join(OsStr::from_bytes(b"r\xff"));
+    if let Err(e) = fs::create_dir(&root) {
+        // macOS APFS rejects non-UTF-8 names (EILSEQ); Linux CI must run this.
+        eprintln!("skipping: cannot create non-UTF-8 directory name: {e}");
+        return;
+    }
+    let repo = root.join("repo");
+    make_repo(&repo);
+
+    let o = run_os(&[OsStr::new("--root"), root.as_os_str()], "1\n", |_| {});
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!err.contains("root does not exist"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+    assert_eq!(o.status.code(), Some(0), "{err}");
+
+    // TODO(phase 3 R1): RepoInfo.path is still built with to_string_lossy,
+    // so the printed path is mangled for non-UTF-8 directories. Once R1
+    // makes it a PathBuf, assert the exact bytes instead:
+    //   stdout == repo.into_os_string().into_vec() + b"\n"
+    let _ = repo.into_os_string().into_vec();
+    assert!(
+        o.stdout.ends_with(b"/repo\n"),
+        "stdout was {:?}",
+        String::from_utf8_lossy(&o.stdout)
+    );
 }

@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_DEPTH: u32 = 4;
@@ -23,8 +24,10 @@ fn default_depth() -> u32 {
 
 impl Config {
     pub fn expanded_root(&self) -> PathBuf {
-        let s = self.root.to_string_lossy();
-        let expanded = expand_tilde(&s);
+        let expanded = match self.root.to_str() {
+            Some(s) => expand_tilde(s),
+            None => self.root.clone(),
+        };
         fs::canonicalize(&expanded).unwrap_or(expanded)
     }
 }
@@ -68,8 +71,10 @@ pub fn path_from(xdg_config_home: Option<&Path>, home: &Path) -> PathBuf {
 pub fn load_or_init() -> crate::Result<Config> {
     let path = path();
     if path.exists() {
-        let data = fs::read_to_string(&path)?;
-        let cfg: Config = toml::from_str(&data)?;
+        let data = fs::read_to_string(&path)
+            .with_context(|| format!("cannot read config {}", path.display()))?;
+        let cfg: Config = toml::from_str(&data)
+            .with_context(|| format!("cannot parse config {}", path.display()))?;
         return Ok(cfg);
     }
     prompt_and_save()
@@ -110,10 +115,11 @@ pub fn prompt_and_save() -> crate::Result<Config> {
 pub fn save(cfg: &Config) -> crate::Result<()> {
     let path = path();
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create config dir {}", parent.display()))?;
     }
-    let text = toml::to_string_pretty(cfg)?;
-    fs::write(&path, text)?;
+    let text = toml::to_string_pretty(cfg).context("cannot serialize config")?;
+    fs::write(&path, text).with_context(|| format!("cannot write config {}", path.display()))?;
     Ok(())
 }
 
@@ -173,6 +179,17 @@ mod tests {
         let parsed: Config = toml::from_str(&text).unwrap();
         assert_eq!(parsed.root, cfg.root);
         assert_eq!(parsed.depth, cfg.depth);
+    }
+
+    #[test]
+    fn expanded_root_keeps_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/\xff-nonexistent"));
+        let cfg = Config {
+            root: root.clone(),
+            depth: 1,
+        };
+        assert_eq!(cfg.expanded_root(), root);
     }
 
     #[test]

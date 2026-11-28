@@ -23,6 +23,7 @@ name = "git_nav"
 path = "src/lib.rs"
 
 [dependencies]
+anyhow = "1"
 crossterm = "0.29"
 ratatui = "0.30"
 rayon = "1.10"
