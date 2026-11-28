@@ -44,5 +44,10 @@ Residual risk: `.gitattributes` filter drivers (`filter.<name>.clean` or
 `git status`, as with any tool that runs `git status` (shell prompts, IDEs).
 Git's `safe.directory` ownership check blocks repos owned by other users.
 
-Mitigation: avoid putting untrusted extracted repos under the root. A future
-release will add a `status = false` option to skip `git status`.
+Mitigation: avoid putting untrusted extracted repos under the root. If you
+must scan untrusted trees, set `status = false` in `config.toml`: `git status`
+is then never run, so filter drivers cannot be triggered. The trade-off is no
+dirty or ahead/behind info (STATUS shows `-`). Branch and short sha are read
+with `git symbolic-ref` and `git rev-parse`, which do not touch the index or
+worktree; the author (`git log -1`) and org (`git remote get-url`) calls
+do not run filter drivers either.

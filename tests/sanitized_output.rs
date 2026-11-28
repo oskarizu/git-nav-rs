@@ -11,6 +11,7 @@ use common::{commit_file, init_repo};
 
 #[test]
 fn control_chars_in_dir_name_are_neutralised() {
+    use std::os::unix::ffi::OsStrExt;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("root");
     let repo = root.join("evil\x1b]0;pwn\x07name");
@@ -50,7 +51,6 @@ fn control_chars_in_dir_name_are_neutralised() {
         assert_eq!(out.stderr[i + 1], b'[', "stray ESC in stderr");
     }
 
-    use std::os::unix::ffi::OsStrExt;
     let expected = repo.canonicalize().unwrap_or(repo.clone());
     let mut want = expected.as_os_str().as_bytes().to_vec();
     want.push(b'\n');

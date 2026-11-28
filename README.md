@@ -77,12 +77,32 @@ and stores your answer at `~/.config/git-nav/config.toml`
 
 ```toml
 root = "/Users/you/projects"
-depth = 4
+max_depth = 5
+# git_timeout_secs = 5
+# status = false
 ```
+
+- `max_depth` is how many directory levels below `root` are searched for repos:
+  `1` finds `root/a`, `2` finds `root/group/proj`, `0` checks only `root`
+  itself. If `root` is itself a repo, it is listed. Default 5.
+- `depth` (0.2.x) is deprecated but still read: a config with `depth = N` and
+  no `max_depth` behaves as `max_depth = N + 1`, so it reaches the same repos
+  as before. If both are present, `max_depth` wins. Nothing writes `depth`.
+- `git_timeout_secs` (optional, default 5) is the deadline for each git
+  command per repo. A repo that exceeds it shows `(timeout)` as its branch.
+  `0` disables the deadline.
+- `status` (optional, default `true`) set to `false` skips `git status`, so
+  `.gitattributes` filter drivers in a scanned repo's config cannot run. Use it
+  when scanning untrusted trees. The trade-off: no dirty or ahead/behind info
+  (STATUS shows `-`). Branch (`(detached)` for a detached HEAD) and short sha
+  still come from `git symbolic-ref` and `git rev-parse`, which touch neither
+  the index nor the worktree. Config only, there is no flag.
 
 - `git-nav --reset` re-runs the prompt.
 - `git-nav --config-path` prints the file location.
 - `git-nav --root PATH` and `--depth N` override the file per-invocation.
+- `HOME` must be set, unless you pass `--root` and set an absolute
+  `XDG_CONFIG_HOME`.
 
 ## Keys (TUI)
 
@@ -104,6 +124,11 @@ own name narrows to repos you touched last.
 
 Repo discovery and per-repo `git status` are parallel (rayon). On my
 laptop, 50 repos with ~100 git subprocesses land in ~275ms end-to-end.
+
+## Platform support
+
+macOS and Linux. Windows is not supported: git-nav uses `/dev/tty` and
+POSIX/fish shell snippets.
 
 ## Non-TTY fallback
 

@@ -1,9 +1,11 @@
 //! git-nav: a fast interactive navigator for local git repositories.
 //!
 //! The binary walks a configured root directory, gathers status for every
-//! git repo it finds (in parallel), then hands the list off to a fullscreen
+//! git repo it finds (in parallel), then hands the list off to an inline
 //! TUI selector. On selection, the chosen repo's path is printed to stdout
 //! so a shell wrapper can `cd` into it.
+//!
+//! The library API is internal to the binary and carries no semver guarantees.
 
 pub mod cli;
 pub mod config;
@@ -12,16 +14,22 @@ pub mod scanner;
 pub mod shell;
 pub mod ui;
 
+use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use cli::{Command, ParsedArgs};
 
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type Result<T> = anyhow::Result<T>;
 
 pub fn run() -> Result<ExitCode> {
-    let args: Vec<String> = std::env::args().collect();
-    let parsed = cli::parse(&args)?;
+    run_with(std::env::args_os())
+}
+
+/// Like [`run`], with the arguments (program name first) supplied by the caller.
+pub fn run_with(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    let parsed = cli::parse(&args).map_err(anyhow::Error::msg)?;
 
     match parsed.command {
         Command::Help => {
@@ -33,7 +41,7 @@ pub fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Init { shell: sh } => {
-            print!("{}", shell::init_snippet(&sh));
+            print!("{}", shell::init_snippet(&sh)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::InstallShell => {
@@ -43,15 +51,15 @@ pub fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::ConfigPath => {
-            println!("{}", config::path().display());
+            println!("{}", config::path()?.display());
             Ok(ExitCode::SUCCESS)
         }
         Command::Reset => {
             let cfg = config::prompt_and_save()?;
             eprintln!(
-                "Config saved: root={}, depth={}",
+                "Config saved: root={}, max_depth={}",
                 cfg.root.display(),
-                cfg.depth
+                cfg.max_depth
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -60,20 +68,20 @@ pub fn run() -> Result<ExitCode> {
 }
 
 fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
-    let mut cfg = config::load_or_init()?;
+    let mut cfg = config::load_or_init(parsed.root_override.as_deref())?;
     if let Some(r) = parsed.root_override {
         cfg.root = r;
     }
     if let Some(d) = parsed.depth_override {
-        cfg.depth = d;
+        cfg.max_depth = d;
     }
 
     let root = cfg.expanded_root();
     if !root.exists() {
-        return Err(format!("root does not exist: {}", root.display()).into());
+        return Err(anyhow::anyhow!("root does not exist: {}", root.display()));
     }
 
-    let repos = scanner::find_repos(&root, cfg.depth);
+    let repos = scanner::find_repos(&root, cfg.max_depth);
     if repos.is_empty() {
         eprintln!(
             "No git repos found under {}",
@@ -82,8 +90,8 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let mut infos = git::gather_infos(&repos);
-    infos.sort_by_key(|a| a.name.to_lowercase());
+    let mut infos = git::gather_infos(&repos, cfg.git_timeout(), cfg.status_enabled());
+    infos.sort_by_cached_key(|a| a.name.to_lowercase());
 
     let stdout_is_tty = io::stdout().is_terminal();
     let stderr_is_tty = io::stderr().is_terminal();
@@ -91,8 +99,10 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
     let selection = if stderr_is_tty {
         ui::tui::select(&infos)?
     } else {
-        ui::render::print_table(&infos, &mut io::stderr().lock())?;
-        prompt_number(&infos)?
+        // The fallback only runs when stderr is not a terminal (a pipe or a
+        // log), so it never emits colour codes.
+        ui::render::print_table(&infos, &mut io::stderr().lock(), false)?;
+        prompt_number(&infos)
     };
 
     let Some(idx) = selection else {
@@ -115,22 +125,22 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn prompt_number(infos: &[git::RepoInfo]) -> Result<Option<usize>> {
+fn prompt_number(infos: &[git::RepoInfo]) -> Option<usize> {
     eprint!("\nSelect # to cd into (Enter to quit): ");
     io::stderr().flush().ok();
     let mut input = String::new();
     if io::stdin().read_line(&mut input).is_err() {
-        return Ok(None);
+        return None;
     }
     let choice = input.trim();
     if choice.is_empty() {
-        return Ok(None);
+        return None;
     }
     match choice.parse::<usize>() {
-        Ok(n) if n >= 1 && n <= infos.len() => Ok(Some(n - 1)),
+        Ok(n) if (1..=infos.len()).contains(&n) => Some(n - 1),
         _ => {
             eprintln!("Invalid selection.");
-            Ok(None)
+            None
         }
     }
 }
@@ -148,7 +158,7 @@ fn print_help() {
     println!();
     println!("OPTIONS:");
     println!("    -r, --root <PATH>     Override configured root");
-    println!("    -d, --depth <N>       Override configured max depth (default 4)");
+    println!("    -d, --depth <N>       Levels below the root to search (default 5)");
     println!("        --config-path     Print the config file path and exit");
     println!("        --reset           Re-run the first-time setup prompt");
     println!("        --init <SHELL>    Print shell function for `eval`");

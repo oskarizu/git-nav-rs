@@ -1,6 +1,7 @@
 //! Shell integration: emits and installs a `gnav` wrapper that captures
 //! the path git-nav prints on stdout and `cd`s into it.
 
+use anyhow::Context;
 use std::env;
 use std::fs;
 use std::io;
@@ -9,16 +10,28 @@ use std::path::{Path, PathBuf};
 const MARKER_START: &str = "# >>> git-nav shell integration >>>";
 const MARKER_END: &str = "# <<< git-nav shell integration <<<";
 
-pub fn init_snippet(shell: &str) -> String {
+/// Shells with a wrapper snippet and an rc file. Matching is exact and
+/// case-sensitive (`ZSH` is rejected).
+fn validate_shell(shell: &str) -> crate::Result<()> {
+    match shell {
+        "bash" | "zsh" | "fish" => Ok(()),
+        other => Err(anyhow::anyhow!(
+            "unsupported shell: {other} (supported: bash, zsh, fish)"
+        )),
+    }
+}
+
+pub fn init_snippet(shell: &str) -> crate::Result<String> {
     let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("git-nav"));
     init_snippet_for(shell, &exe)
 }
 
 /// Build the wrapper snippet for `shell` with `exe` as the quoted executable.
-pub fn init_snippet_for(shell: &str, exe: &Path) -> String {
+pub fn init_snippet_for(shell: &str, exe: &Path) -> crate::Result<String> {
+    validate_shell(shell)?;
     let fish = shell == "fish";
     let exe = quote_exe(exe, fish);
-    match shell {
+    Ok(match shell {
         "fish" => format!(
             r#"function gnav
     switch "$argv[1]"
@@ -51,7 +64,7 @@ end
 }}
 "#
         ),
-    }
+    })
 }
 
 /// Quote `exe` as a single shell word. POSIX: single quotes with `'` written
@@ -84,15 +97,16 @@ pub fn install(shell_override: Option<&str>) -> crate::Result<PathBuf> {
         })
         .unwrap_or_else(|| "bash".into());
 
-    let rc = rc_file_for(&shell)?;
-    let snippet = init_snippet(&shell);
+    validate_shell(&shell)?;
+    let rc = rc_file_from_env(&shell)?;
+    let snippet = init_snippet(&shell)?;
     let block = format!("{MARKER_START}\n{snippet}{MARKER_END}");
 
     install_into(&rc, &block)?;
     Ok(rc)
 }
 
-fn with_path(path: &Path, what: &str, e: io::Error) -> io::Error {
+fn with_path(path: &Path, what: &str, e: &io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{what} {}: {e}", path.display()))
 }
 
@@ -111,11 +125,11 @@ fn sibling(target: &Path, suffix: &str) -> PathBuf {
 fn install_into(rc: &Path, block: &str) -> io::Result<()> {
     let target = match fs::symlink_metadata(rc) {
         Ok(m) if m.file_type().is_symlink() => {
-            fs::canonicalize(rc).map_err(|e| with_path(rc, "cannot resolve symlink", e))?
+            fs::canonicalize(rc).map_err(|e| with_path(rc, "cannot resolve symlink", &e))?
         }
         Ok(_) => rc.to_path_buf(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => rc.to_path_buf(),
-        Err(e) => return Err(with_path(rc, "cannot stat", e)),
+        Err(e) => return Err(with_path(rc, "cannot stat", &e)),
     };
 
     let existing = match fs::read(&target) {
@@ -123,11 +137,11 @@ fn install_into(rc: &Path, block: &str) -> io::Result<()> {
             with_path(
                 &target,
                 "cannot read",
-                io::Error::new(io::ErrorKind::InvalidData, e),
+                &io::Error::new(io::ErrorKind::InvalidData, e),
             )
         })?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(with_path(&target, "cannot read", e)),
+        Err(e) => return Err(with_path(&target, "cannot read", &e)),
     };
 
     let updated = replace_or_append(existing.as_deref().unwrap_or(""), block);
@@ -136,7 +150,7 @@ fn install_into(rc: &Path, block: &str) -> io::Result<()> {
     }
 
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| with_path(parent, "cannot create", e))?;
+        fs::create_dir_all(parent).map_err(|e| with_path(parent, "cannot create", &e))?;
     }
 
     // Backup and temp file get the rc's own permission bits from the start, so
@@ -150,7 +164,7 @@ fn install_into(rc: &Path, block: &str) -> io::Result<()> {
     if let Some(prev) = &existing {
         let bak = sibling(&target, ".git-nav.bak");
         write_with_mode(&bak, prev.as_bytes(), mode)
-            .map_err(|e| with_path(&bak, "cannot write backup", e))?;
+            .map_err(|e| with_path(&bak, "cannot write backup", &e))?;
     }
 
     let tmp = sibling(&target, ".git-nav.tmp");
@@ -163,7 +177,7 @@ fn install_into(rc: &Path, block: &str) -> io::Result<()> {
     })();
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
-        return Err(with_path(&target, "cannot write", e));
+        return Err(with_path(&target, "cannot write", &e));
     }
     Ok(())
 }
@@ -181,7 +195,7 @@ fn mode_bits(_: &fs::Metadata) -> u32 {
 
 /// Write `data` to a brand-new file at `path` with `mode`. Any existing entry
 /// (a leftover file, or a planted symlink, which is removed rather than
-/// followed) is deleted first, and `create_new` (O_EXCL) refuses to follow or
+/// followed) is deleted first, and `create_new` (`O_EXCL`) refuses to follow or
 /// reuse anything that appears in between.
 #[cfg(unix)]
 fn write_with_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
@@ -205,13 +219,20 @@ fn write_with_mode(path: &Path, data: &[u8], _mode: u32) -> io::Result<()> {
     fs::write(path, data)
 }
 
-fn rc_file_for(shell: &str) -> crate::Result<PathBuf> {
-    let home = env::var("HOME")?;
+fn rc_file_from_env(shell: &str) -> crate::Result<PathBuf> {
+    let home = env::var("HOME").context("HOME is not set")?;
+    rc_file_for(shell, Path::new(&home))
+}
+
+fn rc_file_for(shell: &str, home: &Path) -> crate::Result<PathBuf> {
     let path = match shell {
-        "zsh" => PathBuf::from(&home).join(".zshrc"),
-        "bash" => PathBuf::from(&home).join(".bashrc"),
-        "fish" => PathBuf::from(&home).join(".config/fish/config.fish"),
-        other => return Err(format!("unsupported shell: {other}").into()),
+        "zsh" => home.join(".zshrc"),
+        "bash" => home.join(".bashrc"),
+        "fish" => home.join(".config/fish/config.fish"),
+        other => {
+            validate_shell(other)?;
+            unreachable!("validate_shell accepts only the shells above")
+        }
     };
     Ok(path)
 }
@@ -265,9 +286,9 @@ mod tests {
 
     #[test]
     fn snippet_covers_all_shells() {
-        assert!(init_snippet("zsh").contains("gnav"));
-        assert!(init_snippet("bash").contains("gnav"));
-        assert!(init_snippet("fish").contains("function gnav"));
+        assert!(init_snippet("zsh").unwrap().contains("gnav"));
+        assert!(init_snippet("bash").unwrap().contains("gnav"));
+        assert!(init_snippet("fish").unwrap().contains("function gnav"));
     }
 
     const WEIRD: &str = "/tmp/it's a $dir/git-nav";
@@ -321,7 +342,7 @@ mod tests {
     #[test]
     fn snippet_contains_quoted_exe_and_no_bare_exe() {
         for (shell, fish) in [("bash", false), ("zsh", false), ("fish", true)] {
-            let s = init_snippet_for(shell, Path::new(WEIRD));
+            let s = init_snippet_for(shell, Path::new(WEIRD)).unwrap();
             let q = quote_exe(Path::new(WEIRD), fish);
             assert!(s.contains(&format!("{q} ")), "{shell}:\n{s}");
             assert!(!s.replace(&q, "").contains("git-nav"), "{shell}:\n{s}");
@@ -333,7 +354,7 @@ mod tests {
         for p in [WEIRD, WEIRD_BS] {
             for (shell, flag) in [("bash", "-n"), ("zsh", "-n"), ("fish", "--no-execute")] {
                 if have(shell) {
-                    syntax_check(shell, flag, &init_snippet_for(shell, Path::new(p)));
+                    syntax_check(shell, flag, &init_snippet_for(shell, Path::new(p)).unwrap());
                 }
             }
         }
@@ -355,7 +376,10 @@ mod tests {
             if !have(shell) {
                 continue;
             }
-            let script = format!("{}\ngnav --version\n", init_snippet_for(shell, &exe));
+            let script = format!(
+                "{}\ngnav --version\n",
+                init_snippet_for(shell, &exe).unwrap()
+            );
             let out = Command::new(shell).arg("-c").arg(&script).output().unwrap();
             assert_eq!(
                 String::from_utf8_lossy(&out.stdout),
@@ -371,13 +395,27 @@ mod tests {
         // Prevents regressions where `gnav --help` would try to `cd`
         // into the help output.
         for shell in ["bash", "zsh", "fish"] {
-            let s = init_snippet(shell);
+            let s = init_snippet(shell).unwrap();
             for flag in ["--help", "--version", "--config-path", "--init"] {
                 assert!(
                     s.contains(flag),
                     "{shell} snippet missing passthrough for {flag}:\n{s}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn unknown_or_miscased_shell_is_rejected() {
+        for sh in ["csh", "zhs", "ZSH", "", "nushell"] {
+            let e = init_snippet_for(sh, Path::new("/x"))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                e,
+                format!("unsupported shell: {sh} (supported: bash, zsh, fish)")
+            );
+            assert!(init_snippet(sh).is_err());
         }
     }
 
@@ -408,16 +446,14 @@ mod tests {
 
     #[test]
     fn rc_file_maps_correctly() {
-        // SAFETY: see config::tests — HOME is only read after we set it.
-        unsafe { std::env::set_var("HOME", "/tmp/faux-home") };
-        assert!(rc_file_for("zsh").unwrap().ends_with(".zshrc"));
-        assert!(rc_file_for("bash").unwrap().ends_with(".bashrc"));
-        assert!(
-            rc_file_for("fish")
-                .unwrap()
-                .ends_with(".config/fish/config.fish")
+        let home = Path::new("/h");
+        assert_eq!(rc_file_for("zsh", home).unwrap(), Path::new("/h/.zshrc"));
+        assert_eq!(rc_file_for("bash", home).unwrap(), Path::new("/h/.bashrc"));
+        assert_eq!(
+            rc_file_for("fish", home).unwrap(),
+            Path::new("/h/.config/fish/config.fish")
         );
-        assert!(rc_file_for("csh").is_err());
+        assert!(rc_file_for("csh", home).is_err());
     }
 
     fn block() -> String {
@@ -487,6 +523,7 @@ mod tests {
     #[test]
     fn install_unreadable_rc_aborts_untouched() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: `geteuid` takes no arguments and cannot fail.
         if unsafe { libc::geteuid() } == 0 {
             return; // root ignores file modes
         }

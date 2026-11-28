@@ -4,7 +4,7 @@ fn main() -> ExitCode {
     match git_nav::run() {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("git-nav: {e}");
+            eprintln!("git-nav: {e:#}");
             ExitCode::FAILURE
         }
     }

@@ -53,7 +53,7 @@ fn adversarial_dir_names_are_not_expanded_or_executed() {
             )
             .unwrap();
             fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
-            let snip = init_snippet_for(shell, &exe);
+            let snip = init_snippet_for(shell, &exe).unwrap();
 
             // Syntax check.
             let n = Command::new(shell)
@@ -99,7 +99,7 @@ fn leading_dash_command_word_resolves_exactly() {
         let exe = t.path().join("-git-nav");
         fs::write(&exe, "#!/bin/sh\nprintf 'ran:%s' \"$0\"\n").unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
-        let snip = init_snippet_for(shell, Path::new("-git-nav"));
+        let snip = init_snippet_for(shell, Path::new("-git-nav")).unwrap();
         let out = Command::new(shell)
             .arg("-c")
             .arg(format!("{snip}\ngnav --version\n"))
@@ -118,8 +118,8 @@ fn leading_dash_command_word_resolves_exactly() {
 #[test]
 fn non_utf8_exe_path_does_not_panic() {
     let p = Path::new(OsStr::from_bytes(b"/opt/\xff\xfe/git-nav"));
-    for shell in ["bash", "zsh", "fish", "other"] {
-        let s = init_snippet_for(shell, p);
+    for shell in ["bash", "zsh", "fish"] {
+        let s = init_snippet_for(shell, p).unwrap();
         assert!(
             s.contains("'/opt/\u{FFFD}\u{FFFD}/git-nav'"),
             "{shell}:\n{s}"
@@ -128,12 +128,17 @@ fn non_utf8_exe_path_does_not_panic() {
 }
 
 #[test]
-fn unknown_shell_falls_back_to_bash_form_and_init_snippet_works() {
+fn unknown_shell_is_rejected_and_known_shells_work() {
     let p = Path::new("/x/git-nav");
-    assert_eq!(init_snippet_for("nushell", p), init_snippet_for("bash", p));
-    assert_eq!(init_snippet_for("zsh", p), init_snippet_for("bash", p));
-    assert!(init_snippet("bash").contains("gnav() {"));
-    assert!(init_snippet("bash").contains("\"$@\""));
+    let e = init_snippet_for("nushell", p).unwrap_err().to_string();
+    assert_eq!(e, "unsupported shell: nushell (supported: bash, zsh, fish)");
+    assert!(init_snippet("nushell").is_err());
+    assert_eq!(
+        init_snippet_for("zsh", p).unwrap(),
+        init_snippet_for("bash", p).unwrap()
+    );
+    assert!(init_snippet("bash").unwrap().contains("gnav() {"));
+    assert!(init_snippet("bash").unwrap().contains("\"$@\""));
 }
 
 #[test]

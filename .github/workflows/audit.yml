@@ -16,16 +16,24 @@ jobs:
   audit:
     name: cargo-audit
     runs-on: ubuntu-latest
-    # rustsec/audit-check posts a check run and, on scheduled runs, opens
-    # issues for new advisories.
+    # Plain cargo-audit, no third-party action. A failing run (any
+    # vulnerability) fails the workflow; unmaintained/yanked warnings are
+    # reported but don't fail it. Scheduled failures surface as a failed
+    # workflow run (GitHub emails the repo owner), not as an opened issue.
     permissions:
       contents: read
-      checks: write
-      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          toolchain: 1.97.1
+      # Caches ~/.cargo/bin, so cargo-audit is only compiled on a cold cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves the cache, so the cached cargo-audit binary
+          # always comes from a trusted ref.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo install --locked cargo-audit --version 0.23.0
+      - run: cargo audit

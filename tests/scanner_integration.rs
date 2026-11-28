@@ -22,7 +22,7 @@ fn scan_then_gather_infos_returns_expected_repo() {
     assert_eq!(repos.len(), 1);
     assert!(repos[0].ends_with("my-repo"));
 
-    let infos = git_nav::git::gather_infos(&repos);
+    let infos = git_nav::git::gather_infos(&repos, None, true);
     assert_eq!(infos.len(), 1);
     let info = &infos[0];
     assert_eq!(info.name, "my-repo");

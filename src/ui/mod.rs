@@ -1,4 +1,4 @@
-//! UI layer: fullscreen ratatui selector, plus a plain-text table used as
+//! UI layer: inline ratatui selector drawn on stderr, plus a plain-text table used as
 //! a fallback when stderr isn't a TTY.
 
 pub mod fuzzy;

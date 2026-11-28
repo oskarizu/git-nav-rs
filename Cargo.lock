@@ -468,6 +468,7 @@ dependencies = [
 name = "git-nav"
 version = "0.2.3"
 dependencies = [
+ "anyhow",
  "crossterm",
  "libc",
  "ratatui",
@@ -475,6 +476,7 @@ dependencies = [
  "serde",
  "tempfile",
  "toml",
+ "unicode-width",
 ]
 
 [[package]]

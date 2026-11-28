@@ -53,9 +53,15 @@ jobs:
       - run: cargo clippy --all-targets --all-features --locked
 
   test:
-    name: test
-    runs-on: ubuntu-latest
+    # The ubuntu leg keeps the bare name `test`, which branch protection
+    # requires; the macOS leg reports as `test (macos)`.
+    name: ${{ matrix.os == 'ubuntu-latest' && 'test' || 'test (macos)' }}
+    runs-on: ${{ matrix.os }}
     if: github.event.pull_request.draft != true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,8 +70,15 @@ jobs:
         with:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.os }}
       # fish is needed so the fish quoting checks actually run.
-      - run: sudo apt-get update && sudo apt-get install -y fish
+      - name: Install fish (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fish
+      - name: Install fish (macOS)
+        if: runner.os == 'macOS'
+        run: command -v fish || brew install fish
       - run: cargo build --locked --verbose
       - run: cargo test --locked --verbose
 
