@@ -3,7 +3,7 @@
 //! win comes from: N sequential `git status` calls become max(N, #cores).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,33 @@ impl RepoInfo {
     }
 }
 
+/// Build a git invocation that is safe to run inside untrusted repos: no
+/// fsmonitor hook, no pager, no optional locks, no stdin, and no inherited
+/// repo-redirecting environment variables.
+fn git_cmd(path: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args([
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.pager=cat",
+        "-C",
+    ])
+    .arg(path)
+    .stdin(Stdio::null());
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_EXTERNAL_DIFF",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 pub fn gather_infos(paths: &[PathBuf]) -> Vec<RepoInfo> {
     paths.par_iter().map(|p| get_repo_info(p)).collect()
 }
@@ -48,38 +75,41 @@ pub fn gather_infos(paths: &[PathBuf]) -> Vec<RepoInfo> {
 pub fn get_repo_info(path: &Path) -> RepoInfo {
     let mut info = RepoInfo::placeholder(path);
 
-    if let Ok(output) = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["status", "--porcelain=v2", "--branch"])
+    match git_cmd(path)
+        .args([
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--ignore-submodules=all",
+        ])
         .output()
     {
-        if let Ok(stdout) = String::from_utf8(output.stdout) {
-            parse_status(&stdout, &mut info);
+        Ok(output) if output.status.success() => {
+            if let Ok(stdout) = String::from_utf8(output.stdout) {
+                parse_status(&stdout, &mut info);
+            }
+        }
+        _ => info.branch = "(error)".into(),
+    }
+
+    if let Ok(output) = git_cmd(path).args(["remote", "get-url", "origin"]).output() {
+        if output.status.success() {
+            if let Ok(stdout) = String::from_utf8(output.stdout) {
+                info.org = parse_org(stdout.trim());
+            }
         }
     }
 
-    if let Ok(output) = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["remote", "get-url", "origin"])
+    if let Ok(output) = git_cmd(path)
+        .args(["log", "-1", "--no-show-signature", "--format=%an"])
         .output()
     {
-        if let Ok(stdout) = String::from_utf8(output.stdout) {
-            info.org = parse_org(stdout.trim());
-        }
-    }
-
-    if let Ok(output) = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["log", "-1", "--format=%an"])
-        .output()
-    {
-        if let Ok(stdout) = String::from_utf8(output.stdout) {
-            let author = stdout.trim();
-            if !author.is_empty() {
-                info.author = author.to_string();
+        if output.status.success() {
+            if let Ok(stdout) = String::from_utf8(output.stdout) {
+                let author = stdout.trim();
+                if !author.is_empty() {
+                    info.author = author.to_string();
+                }
             }
         }
     }
@@ -193,6 +223,39 @@ mod tests {
         parse_status(s, &mut info);
         assert_eq!(info.sha, "-");
         assert_eq!(info.branch, "main");
+    }
+
+    #[test]
+    fn git_cmd_is_hardened() {
+        let p = Path::new("/some/repo");
+        let cmd = git_cmd(p);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.pager=cat",
+                "-C",
+                "/some/repo"
+            ]
+        );
+        let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+        for var in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_CEILING_DIRECTORIES",
+            "GIT_EXTERNAL_DIFF",
+        ] {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(var)),
+                Some(&None),
+                "{var} must be removed"
+            );
+        }
     }
 
     fn run_git(path: &std::path::Path, args: &[&str]) {

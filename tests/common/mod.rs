@@ -10,6 +10,11 @@ use std::process::Command;
 /// Run `git` in `dir` with global/system config disabled and signing off.
 /// Panics (including stderr) if the command fails.
 pub fn git(dir: &Path, args: &[&str]) {
+    git_output(dir, args);
+}
+
+/// Like [`git`], but returns trimmed stdout.
+pub fn git_output(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
         .args(args)
@@ -23,6 +28,7 @@ pub fn git(dir: &Path, args: &[&str]) {
         "git {args:?} failed in {dir:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 /// `git init -b main` plus a repo-local identity.

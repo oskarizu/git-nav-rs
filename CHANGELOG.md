@@ -7,6 +7,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Security
+
+- Scanned repos' local config can no longer run commands through
+  `core.fsmonitor` or log signature verification (`log.showSignature` with
+  `gpg.program`).
+
+### Changed
+
+- Changes inside submodules no longer count as dirty
+  (`--ignore-submodules=all`).
+
 ## [0.2.2] - 2026-08-23
 
 ### Added
