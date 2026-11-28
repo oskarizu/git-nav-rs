@@ -84,7 +84,7 @@ pub fn install(shell_override: Option<&str>) -> crate::Result<PathBuf> {
         })
         .unwrap_or_else(|| "bash".into());
 
-    let rc = rc_file_for(&shell)?;
+    let rc = rc_file_from_env(&shell)?;
     let snippet = init_snippet(&shell);
     let block = format!("{MARKER_START}\n{snippet}{MARKER_END}");
 
@@ -205,12 +205,16 @@ fn write_with_mode(path: &Path, data: &[u8], _mode: u32) -> io::Result<()> {
     fs::write(path, data)
 }
 
-fn rc_file_for(shell: &str) -> crate::Result<PathBuf> {
+fn rc_file_from_env(shell: &str) -> crate::Result<PathBuf> {
     let home = env::var("HOME")?;
+    rc_file_for(shell, Path::new(&home))
+}
+
+fn rc_file_for(shell: &str, home: &Path) -> crate::Result<PathBuf> {
     let path = match shell {
-        "zsh" => PathBuf::from(&home).join(".zshrc"),
-        "bash" => PathBuf::from(&home).join(".bashrc"),
-        "fish" => PathBuf::from(&home).join(".config/fish/config.fish"),
+        "zsh" => home.join(".zshrc"),
+        "bash" => home.join(".bashrc"),
+        "fish" => home.join(".config/fish/config.fish"),
         other => return Err(format!("unsupported shell: {other}").into()),
     };
     Ok(path)
@@ -408,16 +412,14 @@ mod tests {
 
     #[test]
     fn rc_file_maps_correctly() {
-        // SAFETY: see config::tests — HOME is only read after we set it.
-        unsafe { std::env::set_var("HOME", "/tmp/faux-home") };
-        assert!(rc_file_for("zsh").unwrap().ends_with(".zshrc"));
-        assert!(rc_file_for("bash").unwrap().ends_with(".bashrc"));
-        assert!(
-            rc_file_for("fish")
-                .unwrap()
-                .ends_with(".config/fish/config.fish")
+        let home = Path::new("/h");
+        assert_eq!(rc_file_for("zsh", home).unwrap(), Path::new("/h/.zshrc"));
+        assert_eq!(rc_file_for("bash", home).unwrap(), Path::new("/h/.bashrc"));
+        assert_eq!(
+            rc_file_for("fish", home).unwrap(),
+            Path::new("/h/.config/fish/config.fish")
         );
-        assert!(rc_file_for("csh").is_err());
+        assert!(rc_file_for("csh", home).is_err());
     }
 
     fn block() -> String {

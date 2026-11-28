@@ -4,7 +4,7 @@
 use std::env;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -30,11 +30,17 @@ impl Config {
 }
 
 pub fn expand_tilde(path: &str) -> PathBuf {
+    expand_tilde_with(path, Path::new(&home()))
+}
+
+/// Expand a leading `~` or `~/` against `home`. `~user` and anything else
+/// is returned unchanged.
+pub fn expand_tilde_with(path: &str, home: &Path) -> PathBuf {
     if path == "~" {
-        return PathBuf::from(home());
+        return home.to_path_buf();
     }
     if let Some(rest) = path.strip_prefix("~/") {
-        return PathBuf::from(home()).join(rest);
+        return home.join(rest);
     }
     PathBuf::from(path)
 }
@@ -46,10 +52,17 @@ fn home() -> String {
 /// XDG-style config path on every platform (`~/.config/git-nav/config.toml`
 /// unless `XDG_CONFIG_HOME` is set).
 pub fn path() -> PathBuf {
-    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
-        return PathBuf::from(xdg).join("git-nav/config.toml");
+    let xdg = env::var_os("XDG_CONFIG_HOME");
+    path_from(xdg.as_deref().map(Path::new), Path::new(&home()))
+}
+
+/// Config path from explicit inputs. An empty or relative `XDG_CONFIG_HOME`
+/// is ignored (per the XDG spec) and `<home>/.config` is used instead.
+pub fn path_from(xdg_config_home: Option<&Path>, home: &Path) -> PathBuf {
+    match xdg_config_home {
+        Some(xdg) if xdg.is_absolute() => xdg.join("git-nav/config.toml"),
+        _ => home.join(".config/git-nav/config.toml"),
     }
-    PathBuf::from(home()).join(".config/git-nav/config.toml")
 }
 
 pub fn load_or_init() -> crate::Result<Config> {
@@ -118,17 +131,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expand_tilde_home() {
-        // SAFETY: env mutation is unsafe in Rust 2024 because env vars are
-        // process-global. This test only reads HOME after setting it, and
-        // no other test in this module races on HOME.
-        unsafe { std::env::set_var("HOME", "/tmp/faux-home") };
-        assert_eq!(expand_tilde("~"), PathBuf::from("/tmp/faux-home"));
+    fn expand_tilde_with_cases() {
+        let home = Path::new("/tmp/faux-home");
         assert_eq!(
-            expand_tilde("~/projects"),
+            expand_tilde_with("~", home),
+            PathBuf::from("/tmp/faux-home")
+        );
+        assert_eq!(
+            expand_tilde_with("~/projects", home),
             PathBuf::from("/tmp/faux-home/projects")
         );
-        assert_eq!(expand_tilde("/abs/path"), PathBuf::from("/abs/path"));
+        assert_eq!(expand_tilde_with("~user/x", home), PathBuf::from("~user/x"));
+        assert_eq!(
+            expand_tilde_with("/abs/path", home),
+            PathBuf::from("/abs/path")
+        );
+        assert_eq!(expand_tilde_with("", home), PathBuf::from(""));
+    }
+
+    #[test]
+    fn path_from_cases() {
+        let home = Path::new("/h");
+        let want_default = PathBuf::from("/h/.config/git-nav/config.toml");
+        assert_eq!(path_from(None, home), want_default);
+        assert_eq!(
+            path_from(Some(Path::new("/x")), home),
+            PathBuf::from("/x/git-nav/config.toml")
+        );
+        // Empty and relative values are ignored per the XDG spec.
+        assert_eq!(path_from(Some(Path::new("")), home), want_default);
+        assert_eq!(path_from(Some(Path::new("rel")), home), want_default);
     }
 
     #[test]

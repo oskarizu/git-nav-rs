@@ -36,7 +36,7 @@ cargo test --locked
 
 ## Tests
 
-- Never mutate process env (`set_var`/`remove_var`) (planned, task 2.1; `config.rs` and `shell.rs` tests still do today).
+- Never mutate process env (`set_var`/`remove_var`); inject home/XDG through the pure `*_with`/`*_from`/`rc_file_for` functions.
 - Run git in tests through the isolated helper: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `-c commit.gpgsign=false`, `init -b main` (`tests/common`).
 
 ## Changelog
