@@ -120,6 +120,9 @@ fn run(t: &Path, root: &Path, keys: &[&str]) -> (String, Option<i32>, Vec<u8>) {
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
+            // TIOCSCTTY is c_uint on macOS but c_ulong (the ioctl request type)
+            // on Linux, so the conversion is needed on one platform only.
+            #[allow(clippy::useless_conversion)]
             libc::ioctl(0, libc::TIOCSCTTY.into(), 0);
             Ok(())
         });

@@ -71,6 +71,9 @@ fn picker_is_sized_by_rows_and_draws_tree_prefixes() {
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
+            // TIOCSCTTY is c_uint on macOS but c_ulong (the ioctl request type)
+            // on Linux, so the conversion is needed on one platform only.
+            #[allow(clippy::useless_conversion)]
             libc::ioctl(0, libc::TIOCSCTTY.into(), 0);
             Ok(())
         });
