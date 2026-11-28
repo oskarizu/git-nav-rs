@@ -12,6 +12,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - Scanned repos' local config can no longer run commands through
   `core.fsmonitor` or log signature verification (`log.showSignature` with
   `gpg.program`).
+- `--install-shell` no longer overwrites an unreadable rc file (non-UTF-8 or
+  permission errors abort untouched), keeps symlinked rc files as symlinks,
+  writes atomically, and saves a `.git-nav.bak` backup of the previous content.
 
 ### Changed
 
