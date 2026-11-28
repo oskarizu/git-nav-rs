@@ -7,6 +7,44 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- Worktree tree view: a repository is one row with its worktrees nested under
+  it (`├─`, `└─`) instead of one flat row per checkout. Worktrees come from
+  `git worktree list`, so linked worktrees outside the scan root or in hidden
+  directories are shown too; deleted (prunable) ones are not. A bare repository
+  is a selectable `(bare)` header. A child is labelled by its directory name,
+  or by its branch when the directory name repeats the header's.
+- The filter understands the tree: a matching header shows all its children; a
+  header that only has matching children stays as a dimmed context row.
+- `←` / `→` fold and unfold a repository (`name (+N)`) for the session. The
+  filter ignores folds so no match is hidden.
+- The non-TTY fallback list draws the same tree.
+
+### Changed
+
+- Typing and Backspace in the filter select the first match. Backspacing to an
+  empty filter keeps the same item selected (its repository if folded, else the
+  first row).
+- git-nav asks for the remote once per repository instead of once per
+  checkout, concurrently with the per-checkout status and log, so scans run
+  fewer git commands.
+- The fallback list draws the tree, and its numbering counts every row.
+- The footer shows a fold hint, only when some repository has worktrees.
+
+### Fixed
+
+- Repositories in directories with non-UTF-8 names are now selected with their
+  exact path.
+
+### Security
+
+- Worktrees reported by git are listed only if they point back to their
+  repository, so a forged `worktrees/*/gitdir` cannot make git-nav list or run
+  git in an unrelated directory.
+- The interactive picker now also neutralises bidi and zero-width characters in
+  repo names, branches and authors.
+
 ## [0.3.0] - 2026-11-28
 
 ### Added

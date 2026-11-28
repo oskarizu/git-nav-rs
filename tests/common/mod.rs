@@ -48,3 +48,52 @@ pub fn commit_file(dir: &Path, name: &str, content: &str) {
     git(dir, &["add", name]);
     git(dir, &["commit", "-q", "-m", "add file"]);
 }
+
+/// `git worktree add -b <branch> <dest>` from `main`.
+pub fn worktree_add(main: &Path, dest: &Path, branch: &str) {
+    git(
+        main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            dest.to_str().unwrap(),
+        ],
+    );
+}
+
+/// Info for one directory through the production path
+/// (`gather_group_infos`), as a lone main checkout. The directory need not be
+/// a repository.
+pub fn info_for(path: &Path) -> git_nav::git::RepoInfo {
+    use git_nav::model::{Checkout, CheckoutRole, RepoGroup};
+    let group = RepoGroup {
+        key: path.to_path_buf(),
+        main: Checkout {
+            path: path.to_path_buf(),
+            kind: CheckoutRole::Main,
+            branch: None,
+        },
+        worktrees: Vec::new(),
+        partial: false,
+    };
+    git_nav::git::gather_group_infos(&[group], None, true)
+        .remove(0)
+        .main
+}
+
+/// Cells of a fallback-table row (`#` first), or `None` for non-row lines.
+/// The tree prefix (`├─`/`└─`) is its own whitespace token in the REPO
+/// column; it is dropped so the indices match the flat layout:
+/// `# NAME ORG BRANCH AUTHOR SHA STATUS...`.
+pub fn table_cells(line: &str) -> Option<Vec<&str>> {
+    let mut c: Vec<&str> = line.split_whitespace().collect();
+    if c.get(1)
+        .is_some_and(|t| matches!(*t, "\u{251c}\u{2500}" | "\u{2514}\u{2500}"))
+    {
+        c.remove(1);
+    }
+    (c.len() >= 7 && c[0].parse::<usize>().is_ok()).then_some(c)
+}

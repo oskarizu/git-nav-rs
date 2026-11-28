@@ -116,7 +116,7 @@ fn large_git_output_does_not_deadlock_and_is_fully_read() {
 fn many_hung_repos_time_out_in_parallel_waves() {
     // 20 repos, 1 s timeout. Bounded by ceil(20 / rayon threads) waves (rayon
     // defaults to the core count), plus slack for CI load.
-    let e = Env::new(Some("#!/bin/sh\nsleep 30 &\nwait\n"));
+    let e = Env::new(Some("#!/bin/sh\nexec sleep 30\n"));
     for i in 0..20 {
         e.repo(&format!("r{i:02}"));
     }
@@ -149,22 +149,36 @@ fn zero_timeout_means_no_deadline() {
 }
 
 #[test]
-fn status_timeout_skips_remote_and_log_calls() {
+fn status_timeout_skips_log_and_org_read_runs_concurrently() {
     let calls = TempDir::new().unwrap();
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> {}/calls\nsleep 30 &\nwait\n",
+        "#!/bin/sh\necho \"$*\" >> {}/calls\nexec sleep 30\n",
         calls.path().display()
     );
     let e = Env::new(Some(&script));
     e.repo("alpha");
     e.config(&format!(
-        "root = \"{}\"\ngit_timeout_secs = 1\n",
+        "root = \"{}\"\ngit_timeout_secs = 2\n",
         e.root.path().display()
     ));
-    let (o, _) = e.run(&[]);
+    let (o, took) = e.run(&[]);
     assert!(err(&o).contains("(timeout)"));
-    let log = fs::read_to_string(calls.path().join("calls")).unwrap();
-    assert_eq!(log.lines().count(), 1, "calls after timeout: {log}");
+    // The group-level org read (one remote call) is independent of status, so
+    // at most two calls run: remote and status. Under heavy load the timeout
+    // can fire before the fake git has logged anything, so fewer is fine. No
+    // log call may follow the status timeout.
+    let log = match fs::read_to_string(calls.path().join("calls")) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => panic!("reading calls log: {e}"),
+    };
+    assert!(log.lines().count() <= 2, "calls after timeout: {log}");
+    assert!(
+        !log.lines().any(|l| l.contains(" log ")),
+        "log ran after the status timeout: {log}"
+    );
+    // Concurrent org read: one 2 s timeout plus slack, not two in sequence (>= 4 s).
+    assert!(took < Duration::from_millis(3500), "took {took:?}");
 }
 
 #[test]

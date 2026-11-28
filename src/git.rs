@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
+use crate::model::{CheckoutRole, RepoGroup};
+
 #[derive(Debug, Clone)]
 pub struct RepoInfo {
     pub name: String,
-    pub path: String,
+    pub path: PathBuf,
     pub branch: String,
     pub sha: String,
     pub ahead: u32,
@@ -35,7 +37,7 @@ impl RepoInfo {
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_string(),
-            path: path.to_string_lossy().to_string(),
+            path: path.to_path_buf(),
             branch: "-".into(),
             sha: "-".into(),
             ahead: 0,
@@ -75,11 +77,146 @@ fn git_cmd(path: &Path) -> Command {
     cmd
 }
 
-pub fn gather_infos(paths: &[PathBuf], timeout: Option<Duration>, status: bool) -> Vec<RepoInfo> {
-    paths
+/// Raw `git worktree list --porcelain -z` output for the repo containing
+/// `path`, or `None` on a timeout, a spawn failure or a non-zero exit (for
+/// example a git older than 2.36 that lacks `-z`).
+pub(crate) fn worktree_list(path: &Path, timeout: Option<Duration>) -> Option<Vec<u8>> {
+    let mut cmd = git_cmd(path);
+    cmd.args(["worktree", "list", "--porcelain", "-z"]);
+    match run_with_timeout(cmd, timeout) {
+        Run::Done(o) if o.status.success() => Some(o.stdout),
+        _ => None,
+    }
+}
+
+/// Per-checkout infos of one repository group.
+#[derive(Debug, Clone)]
+pub struct GroupInfo {
+    pub main: RepoInfo,
+    /// Role of `main`; `Bare` means `main` is a header with no status.
+    pub main_role: CheckoutRole,
+    pub worktrees: Vec<RepoInfo>,
+}
+
+impl GroupInfo {
+    /// The infos of the flat UI: the header (unless bare), then the worktrees.
+    pub fn flatten(groups: Vec<GroupInfo>) -> Vec<RepoInfo> {
+        let mut out = Vec::new();
+        for g in groups {
+            if g.main_role != CheckoutRole::Bare {
+                out.push(g.main);
+            }
+            out.extend(g.worktrees);
+        }
+        out
+    }
+}
+
+/// Group-aware info gathering. Per group, `remote get-url origin` runs once
+/// (in the header checkout, which also answers for a bare repository),
+/// concurrently with the members' calls, and its org is shared by every
+/// member, since worktrees share the repo config. Each checkout's status and
+/// log run in parallel, each call with its own timeout, so a hanging worktree
+/// does not affect the others.
+///
+/// A bare header runs no status or log (they need a work tree): its info is
+/// branch `(bare)` with status, sha and author `-`.
+pub fn gather_group_infos(
+    groups: &[RepoGroup],
+    timeout: Option<Duration>,
+    status: bool,
+) -> Vec<GroupInfo> {
+    groups
         .par_iter()
-        .map(|p| get_repo_info_with(p, timeout, status))
+        .map(|g| {
+            let bare = g.main.kind == CheckoutRole::Bare;
+            let members: Vec<&Path> = std::iter::once(g.main.path.as_path())
+                .chain(g.worktrees.iter().map(|w| w.path.as_path()))
+                .collect();
+            // The org read runs on its own thread, concurrently with the
+            // members' calls, so a fully hung git costs one timeout per group,
+            // not two.
+            let (org, mut infos) = thread::scope(|s| {
+                let org = s.spawn(|| read_org(&g.main.path, timeout));
+                let infos: Vec<RepoInfo> = members
+                    .par_iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        if i == 0 && bare {
+                            let mut info = RepoInfo::placeholder(p);
+                            info.branch = "(bare)".into();
+                            info
+                        } else {
+                            checkout_info(p, timeout, status)
+                        }
+                    })
+                    .collect();
+                (org.join(), infos)
+            });
+            let org = match org {
+                Ok(OrgRead::Found(o)) => o,
+                _ => "-".to_string(),
+            };
+            for info in &mut infos {
+                info.org.clone_from(&org);
+            }
+            let main = infos.remove(0);
+            GroupInfo {
+                main,
+                main_role: g.main.kind,
+                worktrees: infos,
+            }
+        })
         .collect()
+}
+
+/// Status (or head), then log, for one checkout. The org is filled in by the
+/// caller from the group's single remote read.
+fn checkout_info(path: &Path, timeout: Option<Duration>, status: bool) -> RepoInfo {
+    let mut info = RepoInfo::placeholder(path);
+    let proceed = if status {
+        read_status(path, timeout, &mut info)
+    } else {
+        read_head(path, timeout, &mut info)
+    };
+    if proceed {
+        read_author(path, timeout, &mut info);
+    }
+    info
+}
+
+/// Outcome of `git remote get-url origin`.
+enum OrgRead {
+    Found(String),
+    Missing,
+    TimedOut,
+}
+
+fn read_org(path: &Path, timeout: Option<Duration>) -> OrgRead {
+    let mut remote = git_cmd(path);
+    remote.args(["remote", "get-url", "origin"]);
+    match run_with_timeout(remote, timeout) {
+        Run::Done(output) if output.status.success() => match String::from_utf8(output.stdout) {
+            Ok(stdout) => OrgRead::Found(parse_org(stdout.trim())),
+            Err(_) => OrgRead::Missing,
+        },
+        Run::TimedOut => OrgRead::TimedOut,
+        _ => OrgRead::Missing,
+    }
+}
+
+fn read_author(path: &Path, timeout: Option<Duration>, info: &mut RepoInfo) {
+    let mut log = git_cmd(path);
+    log.args(["log", "-1", "--no-show-signature", "--format=%an"]);
+    if let Run::Done(output) = run_with_timeout(log, timeout)
+        && output.status.success()
+        && let Ok(stdout) = String::from_utf8(output.stdout)
+    {
+        let author = stdout.trim();
+        if !author.is_empty() {
+            info.author = author.to_string();
+        }
+    }
 }
 
 /// How a git subprocess ended.
@@ -235,51 +372,6 @@ fn read_head(path: &Path, timeout: Option<Duration>, info: &mut RepoInfo) -> boo
         _ => {}
     }
     true
-}
-
-pub fn get_repo_info(path: &Path, timeout: Option<Duration>) -> RepoInfo {
-    get_repo_info_with(path, timeout, true)
-}
-
-/// Gather one repo's info. With `status` false, `git status` is never run
-/// (see [`read_head`]) and the STATUS cell stays unknown.
-pub fn get_repo_info_with(path: &Path, timeout: Option<Duration>, status: bool) -> RepoInfo {
-    let mut info = RepoInfo::placeholder(path);
-
-    let proceed = if status {
-        read_status(path, timeout, &mut info)
-    } else {
-        read_head(path, timeout, &mut info)
-    };
-    if !proceed {
-        return info;
-    }
-
-    let mut remote = git_cmd(path);
-    remote.args(["remote", "get-url", "origin"]);
-    match run_with_timeout(remote, timeout) {
-        Run::Done(output) if output.status.success() => {
-            if let Ok(stdout) = String::from_utf8(output.stdout) {
-                info.org = parse_org(stdout.trim());
-            }
-        }
-        Run::TimedOut => return info,
-        _ => {}
-    }
-
-    let mut log = git_cmd(path);
-    log.args(["log", "-1", "--no-show-signature", "--format=%an"]);
-    if let Run::Done(output) = run_with_timeout(log, timeout)
-        && output.status.success()
-        && let Ok(stdout) = String::from_utf8(output.stdout)
-    {
-        let author = stdout.trim();
-        if !author.is_empty() {
-            info.author = author.to_string();
-        }
-    }
-
-    info
 }
 
 pub(crate) fn parse_status(stdout: &str, info: &mut RepoInfo) {
@@ -450,7 +542,17 @@ mod tests {
         run_git(path, &["add", "."]);
         run_git(path, &["commit", "-q", "-m", "init"]);
 
-        let info = get_repo_info(path, None);
+        let group = RepoGroup {
+            key: path.to_path_buf(),
+            main: crate::model::Checkout {
+                path: path.to_path_buf(),
+                kind: CheckoutRole::Main,
+                branch: None,
+            },
+            worktrees: Vec::new(),
+            partial: false,
+        };
+        let info = gather_group_infos(&[group], None, true).remove(0).main;
         assert_eq!(info.author, "Test Author");
     }
 }

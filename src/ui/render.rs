@@ -1,11 +1,13 @@
 //! Plain-text table + ANSI helpers used as a non-TTY fallback.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::git::RepoInfo;
+use crate::git::{GroupInfo, RepoInfo};
+use crate::ui::rows::visible_rows;
 
 const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
@@ -46,16 +48,19 @@ pub fn sanitize(s: &str) -> Cow<'_, str> {
     )
 }
 
-/// Print the fallback table. SGR colour codes are emitted only when `color` is set.
-pub fn print_table(infos: &[RepoInfo], out: &mut impl Write, color: bool) -> io::Result<()> {
+/// Print the fallback table, numbered like the TUI rows. SGR colour codes are
+/// emitted only when `color` is set. The REPO column shows the tree label (prefix
+/// plus sanitised name); widths use display width, so CJK names stay aligned.
+pub fn print_table(groups: &[GroupInfo], out: &mut impl Write, color: bool) -> io::Result<()> {
     let headers = ["#", "REPO", "ORG", "BRANCH", "AUTHOR", "SHA", "STATUS"];
-    let rows: Vec<[String; 7]> = infos
+    let rows: Vec<[String; 7]> = visible_rows(groups, "", &BTreeSet::new())
         .iter()
         .enumerate()
-        .map(|(i, info)| {
+        .map(|(i, row)| {
+            let info = row.info(groups);
             [
                 (i + 1).to_string(),
-                sanitize(&info.name).into_owned(),
+                format!("{}{}", row.prefix(), sanitize(&row.name(groups))),
                 sanitize(&info.org).into_owned(),
                 sanitize(&info.branch).into_owned(),
                 sanitize(&info.author).into_owned(),
@@ -197,7 +202,7 @@ mod tests {
             author: "x\x1b]0;pwn\x07y".into(),
         };
         let mut buf: Vec<u8> = Vec::new();
-        print_table(&[info], &mut buf, true).unwrap();
+        print_table(&[single(info)], &mut buf, true).unwrap();
         let text = String::from_utf8(buf).unwrap();
         assert!(!text.contains('\x07'));
         assert!(!text.contains("\x1b]0;"));
@@ -212,6 +217,14 @@ mod tests {
             assert!(body[..end].chars().all(|c| c.is_ascii_digit() || c == ';'));
         }
         assert!(escs > 0);
+    }
+
+    fn single(info: RepoInfo) -> GroupInfo {
+        GroupInfo {
+            main: info,
+            main_role: crate::model::CheckoutRole::Main,
+            worktrees: Vec::new(),
+        }
     }
 
     fn info(name: &str) -> RepoInfo {
@@ -231,7 +244,12 @@ mod tests {
 
     fn table(infos: &[RepoInfo], color: bool) -> String {
         let mut buf: Vec<u8> = Vec::new();
-        print_table(infos, &mut buf, color).unwrap();
+        print_table(
+            &infos.iter().cloned().map(single).collect::<Vec<_>>(),
+            &mut buf,
+            color,
+        )
+        .unwrap();
         String::from_utf8(buf).unwrap()
     }
 
@@ -267,6 +285,49 @@ mod tests {
             .collect();
         assert_eq!(cols.len(), 3);
         assert!(cols.iter().all(|c| *c == cols[0]), "{cols:?}\n{text}");
+    }
+
+    #[test]
+    fn tree_table_snapshot() {
+        let mut bare = info("lib.git");
+        bare.branch = "(bare)".into();
+        bare.sha = "-".into();
+        bare.status_ok = false;
+        bare.org = "-".into();
+        bare.author = "-".into();
+        let mut wt1 = info("wt-one");
+        wt1.branch = "feat".into();
+        let mut wt2 = info("日本語");
+        wt2.branch = "fix".into();
+        wt2.dirty = 0;
+        wt2.ahead = 0;
+        let groups = vec![
+            GroupInfo {
+                main: info("app"),
+                main_role: crate::model::CheckoutRole::Main,
+                worktrees: vec![wt1, wt2],
+            },
+            GroupInfo {
+                main: bare,
+                main_role: crate::model::CheckoutRole::Bare,
+                worktrees: Vec::new(),
+            },
+            single(info("solo")),
+        ];
+        let mut buf: Vec<u8> = Vec::new();
+        print_table(&groups, &mut buf, false).unwrap();
+        let want = [
+            "#  REPO       ORG  BRANCH  AUTHOR  SHA      STATUS      ",
+            "-  ---------  ---  ------  ------  -------  ------------",
+            "1  app        org  main    me      abc1234  1 changed \u{2191}1",
+            "2  \u{251c}\u{2500} wt-one  org  feat    me      abc1234  1 changed \u{2191}1",
+            "3  \u{2514}\u{2500} \u{65e5}\u{672c}\u{8a9e}  org  fix     me      abc1234  clean       ",
+            "4  lib.git    -    (bare)  -       -        -           ",
+            "5  solo       org  main    me      abc1234  1 changed \u{2191}1",
+            "",
+        ]
+        .join("\n");
+        assert_eq!(String::from_utf8(buf).unwrap(), want);
     }
 
     #[test]

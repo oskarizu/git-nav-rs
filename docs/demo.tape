@@ -26,7 +26,7 @@ Type `rm -rf /tmp/gn-demo /tmp/gn-cfg && mkdir -p /tmp/gn-demo /tmp/gn-cfg/git-n
 Enter
 Type `for r in api-gateway billing-svc billing-worker docs-site git-nav web-portal; do (cd /tmp/gn-demo && mkdir "$r" && cd "$r" && git init -q -b main && git config --local user.email d@e.com && git config --local user.name d && echo x > f && git add f && git commit -q -m init); done`
 Enter
-Type `printf 'root = "/tmp/gn-demo"\ndepth = 2\n' > /tmp/gn-cfg/git-nav/config.toml`
+Type `printf 'root = "/tmp/gn-demo"\nmax_depth = 3\n' > /tmp/gn-cfg/git-nav/config.toml`
 Enter
 Type `export XDG_CONFIG_HOME=/tmp/gn-cfg && PROMPT='%~ %# '`
 Enter
