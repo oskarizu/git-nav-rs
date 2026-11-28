@@ -7,14 +7,22 @@ use std::sync::Mutex;
 
 use rayon::prelude::*;
 
+/// Find git repos under `root`. `max_depth` is how many directory levels
+/// below `root` are searched: 1 finds `root/a`, 2 finds `root/a/b`, and 0
+/// checks only `root` itself. If `root` is itself a repo it is the only
+/// result (a repo's contents are never scanned).
 pub fn find_repos(root: &Path, max_depth: u32) -> Vec<PathBuf> {
+    if root.join(".git").exists() {
+        return vec![root.to_path_buf()];
+    }
     let out = Mutex::new(Vec::new());
-    walk(root, 0, max_depth, &out);
+    walk(root, 1, max_depth, &out);
     let mut v = out.into_inner().unwrap_or_default();
     v.sort();
     v
 }
 
+/// List the children of `path`, which sit `depth` levels below the root.
 fn walk(path: &Path, depth: u32, max_depth: u32, out: &Mutex<Vec<PathBuf>>) {
     if depth > max_depth {
         return;
@@ -93,10 +101,34 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
         fs::create_dir_all(root.join("l1/l2/l3/deep/.git")).unwrap();
-        let shallow = find_repos(root, 1);
-        assert!(shallow.is_empty(), "depth 1 should not reach l1/l2/l3/deep");
-        let deep = find_repos(root, 4);
-        assert_eq!(deep.len(), 1);
+        for d in 0..4 {
+            assert!(
+                find_repos(root, d).is_empty(),
+                "depth {d} should not reach l1/l2/l3/deep"
+            );
+        }
+        assert_eq!(find_repos(root, 4).len(), 1);
+    }
+
+    #[test]
+    fn depth_counts_levels_below_root() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("a/.git")).unwrap();
+        fs::create_dir_all(root.join("group/proj/.git")).unwrap();
+        assert!(find_repos(root, 0).is_empty());
+        assert_eq!(find_repos(root, 1), vec![root.join("a")]);
+        assert_eq!(find_repos(root, 2).len(), 2);
+    }
+
+    #[test]
+    fn root_that_is_a_repo_is_listed_alone() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join("inner/.git")).unwrap();
+        assert_eq!(find_repos(root, 0), vec![root.to_path_buf()]);
+        assert_eq!(find_repos(root, 4), vec![root.to_path_buf()]);
     }
 
     #[test]

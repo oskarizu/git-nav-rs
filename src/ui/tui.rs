@@ -373,6 +373,9 @@ fn build_row(info: &RepoInfo) -> Row<'static> {
 }
 
 fn status_line(info: &RepoInfo) -> Line<'static> {
+    if !info.status_ok {
+        return Line::from("-");
+    }
     let mut spans: Vec<Span<'static>> = Vec::new();
     if info.dirty > 0 {
         spans.push(Span::styled(
@@ -412,6 +415,7 @@ mod tests {
             ahead: 0,
             behind: 0,
             dirty: 0,
+            status_ok: true,
             org: org.into(),
             author: author.into(),
         }

@@ -14,6 +14,7 @@ fn info(name: &str) -> RepoInfo {
         ahead: 0,
         behind: 0,
         dirty: 0,
+        status_ok: true,
         org: "ORGX".into(),
         author: "me".into(),
     }

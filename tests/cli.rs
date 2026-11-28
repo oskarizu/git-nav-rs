@@ -23,14 +23,21 @@ fn run(args: &[&str], stdin: &str) -> Output {
 
 /// Like `run`, with raw args and a hook that can prepare the isolated HOME.
 fn run_os(args: &[&OsStr], stdin: &str, prepare: impl FnOnce(&Path)) -> Output {
+    run_cmd(args, stdin, |home, _| prepare(home))
+}
+
+/// The general form: `configure` may adjust the child's env (it starts with
+/// an isolated HOME and `XDG_CONFIG_HOME`) and prepare the HOME directory.
+fn run_cmd(args: &[&OsStr], stdin: &str, configure: impl FnOnce(&Path, &mut Command)) -> Output {
     let home = TempDir::new().unwrap();
-    prepare(home.path());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_git-nav"))
-        .args(args)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_git-nav"));
+    cmd.args(args)
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path().join("xdg"))
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    configure(home.path(), &mut cmd);
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -304,24 +311,250 @@ fn missing_root_fails() {
 }
 
 #[test]
-fn depth_override_current_semantics() {
-    // TODO(task 2.7): the scanner has an off-by-one. `--depth N` currently
-    // reaches repos N+1 levels below the root (depth 0 = direct children
-    // only). Update these expectations when 2.7 lands.
+fn depth_counts_levels_below_root() {
     let (_t, root) = root();
     let repo = root.join("group").join("proj");
     make_repo(&repo);
+    make_repo(&root.join("a"));
 
-    // Repo is 2 levels below root; depth 0 does not reach it.
+    // Depth 0 checks only the root, which is not a repo.
     let o = run_root(&root, &["--depth", "0"], "1\n");
     assert_eq!(o.status.code(), Some(0));
     assert!(stderr(&o).contains("No git repos found"));
     assert_eq!(stdout(&o), "");
 
-    // depth 1 is what is needed today.
+    // Depth 1 finds root/a only.
     let o = run_root(&root, &["--depth", "1"], "1\n");
-    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(stdout(&o), format!("{}\n", root.join("a").display()));
+    let o = run_root(&root, &["--depth", "1"], "2\n");
+    assert_eq!(stdout(&o), "");
+    assert!(stderr(&o).contains("Invalid selection"));
+
+    // Depth 2 also finds root/group/proj.
+    let o = run_root(&root, &["--depth", "2"], "2\n");
     assert_eq!(stdout(&o), format!("{}\n", repo.display()));
+}
+
+#[test]
+fn default_depth_matches_0_2_3_reach() {
+    // 0.2.3 (default 4) reached repos five levels below the root.
+    let (_t, dir) = root();
+    let five = dir.join("l1/l2/l3/l4/repo");
+    make_repo(&five);
+    let o = run_root(&dir, &[], "1\n");
+    assert_eq!(stdout(&o), format!("{}\n", five.display()));
+
+    let (_t2, dir2) = root();
+    make_repo(&dir2.join("l1/l2/l3/l4/l5/repo"));
+    let o = run_root(&dir2, &[], "1\n");
+    assert!(stderr(&o).contains("No git repos found"));
+}
+
+/// Run with an optional pre-existing config.toml in the isolated XDG dir.
+fn run_with_config(config: &str, args: &[&OsStr]) -> Output {
+    run_cmd(args, "1\n", |home, _| {
+        let dir = home.join("xdg/git-nav");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), config).unwrap();
+    })
+}
+
+#[test]
+fn legacy_depth_key_keeps_0_2_3_reach() {
+    let (_t, dir) = root();
+    let five = dir.join("l1/l2/l3/l4/repo");
+    make_repo(&five);
+    let cfg = format!("root = \"{}\"\ndepth = 4\n", dir.display());
+    let o = run_with_config(&cfg, &[]);
+    assert_eq!(
+        stdout(&o),
+        format!("{}\n", five.display()),
+        "{}",
+        stderr(&o)
+    );
+
+    let (_t2, dir2) = root();
+    make_repo(&dir2.join("l1/l2/l3/l4/l5/repo"));
+    let cfg = format!("root = \"{}\"\ndepth = 4\n", dir2.display());
+    assert!(stderr(&run_with_config(&cfg, &[])).contains("No git repos found"));
+}
+
+#[test]
+fn max_depth_key_counts_levels_and_wins_over_depth() {
+    let (_t, dir) = root();
+    let repo = dir.join("group/proj");
+    make_repo(&repo);
+    let cfg = format!("root = \"{}\"\nmax_depth = 2\n", dir.display());
+    let o = run_with_config(&cfg, &[]);
+    assert_eq!(stdout(&o), format!("{}\n", repo.display()));
+    // Both keys: max_depth wins (depth = 0 alone would map to 1 and miss it).
+    let cfg = format!("root = \"{}\"\ndepth = 0\nmax_depth = 2\n", dir.display());
+    let o = run_with_config(&cfg, &[]);
+    assert_eq!(stdout(&o), format!("{}\n", repo.display()));
+    let cfg = format!("root = \"{}\"\nmax_depth = 1\n", dir.display());
+    assert!(stderr(&run_with_config(&cfg, &[])).contains("No git repos found"));
+}
+
+#[test]
+fn reset_writes_max_depth_not_depth() {
+    let xdg = TempDir::new().unwrap();
+    let o = run_cmd(&[OsStr::new("--reset")], "", |_, c| {
+        c.env("XDG_CONFIG_HOME", xdg.path());
+    });
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let text = fs::read_to_string(xdg.path().join("git-nav/config.toml")).unwrap();
+    assert!(text.contains("max_depth = 5"), "{text}");
+    assert!(!text.lines().any(|l| l.starts_with("depth")), "{text}");
+}
+
+#[test]
+fn root_that_is_a_repo_is_listed() {
+    let (_t, root) = root();
+    make_repo(&root);
+    make_repo(&root.join("inner"));
+    for extra in [&[][..], &["--depth", "0"][..]] {
+        let o = run_root(&root, extra, "1\n");
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert_eq!(stdout(&o), format!("{}\n", root.display()));
+    }
+}
+
+#[test]
+fn no_home_is_an_error() {
+    let (_t, root) = root();
+    let msg = "HOME is not set; set HOME or pass --root and XDG_CONFIG_HOME";
+    let no_home = |_: &Path, c: &mut Command| {
+        c.env_remove("HOME").env_remove("XDG_CONFIG_HOME");
+    };
+    for args in [
+        vec![],
+        vec![OsStr::new("--config-path")],
+        vec![OsStr::new("--reset")],
+        vec![OsStr::new("--root"), root.as_os_str()],
+    ] {
+        let o = run_cmd(&args, "", no_home);
+        assert_eq!(o.status.code(), Some(1), "{args:?}");
+        assert!(stderr(&o).contains(msg), "{args:?}: {}", stderr(&o));
+        assert_eq!(stdout(&o), "");
+    }
+    // An empty HOME counts as unset.
+    let o = run_cmd(&[], "", |_, c| {
+        c.env("HOME", "").env_remove("XDG_CONFIG_HOME");
+    });
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains(msg));
+}
+
+#[test]
+fn no_home_works_with_root_and_absolute_xdg() {
+    let (_t, root) = root();
+    make_repo(&root.join("alpha"));
+    let xdg = TempDir::new().unwrap();
+    let args = [OsStr::new("--root"), root.as_os_str()];
+    let o = run_cmd(&args, "1\n", |_, c| {
+        c.env_remove("HOME").env("XDG_CONFIG_HOME", xdg.path());
+    });
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o), format!("{}\n", root.join("alpha").display()));
+
+    let o = run_cmd(&[OsStr::new("--config-path")], "", |_, c| {
+        c.env_remove("HOME").env("XDG_CONFIG_HOME", xdg.path());
+    });
+    assert_eq!(
+        stdout(&o),
+        format!("{}/git-nav/config.toml\n", xdg.path().display())
+    );
+}
+
+/// Put an executable `git` script first on the child's PATH.
+fn with_fake_git(bin: &Path, script: &str, c: &mut Command) {
+    use std::os::unix::fs::PermissionsExt;
+    let git = bin.join("git");
+    fs::write(&git, script).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![bin.to_path_buf()];
+    paths.extend(std::env::split_paths(&old));
+    c.env("PATH", std::env::join_paths(paths).unwrap());
+}
+
+fn pid_gone(pidfile: &Path) -> bool {
+    let pid: i32 = fs::read_to_string(pidfile).unwrap().trim().parse().unwrap();
+    for _ in 0..50 {
+        // SAFETY: signal 0 only checks that the process exists.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    false
+}
+
+/// A fake git that records its own pid, then blocks for 30 s. Only the git
+/// process itself is killed on timeout; its background `sleep` is left to
+/// finish on its own.
+fn hanging_git(pids: &Path) -> String {
+    format!(
+        "#!/bin/sh\necho $$ > {0}/git.pid\nsleep 30 &\necho $! > {0}/sleep.pid\nwait\n",
+        pids.display()
+    )
+}
+
+fn timeout_run(config: Option<&str>) -> (Output, std::time::Duration, TempDir) {
+    let (_t, root) = root();
+    make_repo(&root.join("alpha"));
+    let bin = TempDir::new().unwrap();
+    let pids = TempDir::new().unwrap();
+    let script = hanging_git(pids.path());
+    let start = std::time::Instant::now();
+    let args = [OsStr::new("--root"), root.as_os_str()];
+    let o = run_cmd(&args, "1\n", |home, c| {
+        with_fake_git(bin.path(), &script, c);
+        if let Some(cfg) = config {
+            let dir = home.join("xdg/git-nav");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("config.toml"), cfg).unwrap();
+        }
+    });
+    (o, start.elapsed(), pids)
+}
+
+#[test]
+fn hanging_git_times_out_after_default_5s() {
+    let (o, took, pids) = timeout_run(None);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stderr(&o).contains("(timeout)"), "{}", stderr(&o));
+    assert!(took.as_secs() < 7, "took {took:?}");
+    assert!(took.as_secs() >= 4, "timed out too early: {took:?}");
+    assert!(pid_gone(&pids.path().join("git.pid")));
+}
+
+#[test]
+fn git_timeout_secs_is_configurable() {
+    let (o, took, pids) = timeout_run(Some("root = \"/nonexistent\"\ngit_timeout_secs = 1\n"));
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stderr(&o).contains("(timeout)"));
+    assert!(took.as_secs() < 4, "took {took:?}");
+    assert!(pid_gone(&pids.path().join("git.pid")));
+    // A timed-out repo has unknown status, not "clean".
+    assert!(!stderr(&o).contains("clean"), "{}", stderr(&o));
+}
+
+#[test]
+fn failed_git_status_shows_dash_not_clean() {
+    let (_t, root) = root();
+    make_repo(&root.join("alpha"));
+    let bin = TempDir::new().unwrap();
+    let args = [OsStr::new("--root"), root.as_os_str()];
+    let o = run_cmd(&args, "1\n", |_, c| {
+        with_fake_git(bin.path(), "#!/bin/sh\nexit 128\n", c);
+    });
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(err.contains("(error)"), "{err}");
+    assert!(!err.contains("clean"), "{err}");
+    let row = err.lines().find(|l| l.contains("alpha")).unwrap();
+    assert_eq!(row.split_whitespace().last(), Some("-"), "{row}");
 }
 
 #[test]

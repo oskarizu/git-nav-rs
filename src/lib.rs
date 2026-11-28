@@ -51,15 +51,15 @@ pub fn run_with(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::ConfigPath => {
-            println!("{}", config::path().display());
+            println!("{}", config::path()?.display());
             Ok(ExitCode::SUCCESS)
         }
         Command::Reset => {
             let cfg = config::prompt_and_save()?;
             eprintln!(
-                "Config saved: root={}, depth={}",
+                "Config saved: root={}, max_depth={}",
                 cfg.root.display(),
-                cfg.depth
+                cfg.max_depth
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -68,12 +68,12 @@ pub fn run_with(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode> {
 }
 
 fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
-    let mut cfg = config::load_or_init()?;
+    let mut cfg = config::load_or_init(parsed.root_override.as_deref())?;
     if let Some(r) = parsed.root_override {
         cfg.root = r;
     }
     if let Some(d) = parsed.depth_override {
-        cfg.depth = d;
+        cfg.max_depth = d;
     }
 
     let root = cfg.expanded_root();
@@ -81,7 +81,7 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
         return Err(anyhow::anyhow!("root does not exist: {}", root.display()));
     }
 
-    let repos = scanner::find_repos(&root, cfg.depth);
+    let repos = scanner::find_repos(&root, cfg.max_depth);
     if repos.is_empty() {
         eprintln!(
             "No git repos found under {}",
@@ -90,7 +90,7 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let mut infos = git::gather_infos(&repos);
+    let mut infos = git::gather_infos(&repos, cfg.git_timeout());
     infos.sort_by_cached_key(|a| a.name.to_lowercase());
 
     let stdout_is_tty = io::stdout().is_terminal();
@@ -158,7 +158,7 @@ fn print_help() {
     println!();
     println!("OPTIONS:");
     println!("    -r, --root <PATH>     Override configured root");
-    println!("    -d, --depth <N>       Override configured max depth (default 4)");
+    println!("    -d, --depth <N>       Levels below the root to search (default 5)");
     println!("        --config-path     Print the config file path and exit");
     println!("        --reset           Re-run the first-time setup prompt");
     println!("        --init <SHELL>    Print shell function for `eval`");

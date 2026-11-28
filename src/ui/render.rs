@@ -115,6 +115,9 @@ pub fn format_status(info: &RepoInfo, color: bool) -> String {
             text
         }
     };
+    if !info.status_ok {
+        return "-".to_string();
+    }
     let mut parts: Vec<String> = Vec::new();
     if info.dirty > 0 {
         parts.push(paint(YELLOW, format!("{} changed", info.dirty)));
@@ -189,6 +192,7 @@ mod tests {
             ahead: 1,
             behind: 1,
             dirty: 1,
+            status_ok: true,
             org: "org".into(),
             author: "x\x1b]0;pwn\x07y".into(),
         };
@@ -219,6 +223,7 @@ mod tests {
             ahead: 1,
             behind: 0,
             dirty: 1,
+            status_ok: true,
             org: "org".into(),
             author: "me".into(),
         }
@@ -228,6 +233,15 @@ mod tests {
         let mut buf: Vec<u8> = Vec::new();
         print_table(infos, &mut buf, color).unwrap();
         String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn unknown_status_is_a_dash() {
+        let mut i = info("alpha");
+        i.dirty = 0;
+        i.status_ok = false;
+        assert_eq!(format_status(&i, false), "-");
+        assert_eq!(format_status(&i, true), "-");
     }
 
     #[test]

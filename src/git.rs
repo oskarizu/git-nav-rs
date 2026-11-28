@@ -2,8 +2,12 @@
 //! collected on its own rayon thread — this is where the "slow first start"
 //! win comes from: N sequential `git status` calls become max(N, #cores).
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
@@ -16,6 +20,9 @@ pub struct RepoInfo {
     pub ahead: u32,
     pub behind: u32,
     pub dirty: u32,
+    /// False when `git status` failed or timed out, so `dirty`/`ahead`/
+    /// `behind` are unknown and the STATUS cell must not claim "clean".
+    pub status_ok: bool,
     pub org: String,
     pub author: String,
 }
@@ -34,6 +41,7 @@ impl RepoInfo {
             ahead: 0,
             behind: 0,
             dirty: 0,
+            status_ok: false,
             org: "-".into(),
             author: "-".into(),
         }
@@ -67,40 +75,139 @@ fn git_cmd(path: &Path) -> Command {
     cmd
 }
 
-pub fn gather_infos(paths: &[PathBuf]) -> Vec<RepoInfo> {
-    paths.par_iter().map(|p| get_repo_info(p)).collect()
+pub fn gather_infos(paths: &[PathBuf], timeout: Option<Duration>) -> Vec<RepoInfo> {
+    paths
+        .par_iter()
+        .map(|p| get_repo_info(p, timeout))
+        .collect()
 }
 
-pub fn get_repo_info(path: &Path) -> RepoInfo {
+/// How a git subprocess ended.
+enum Run {
+    Done(Output),
+    TimedOut,
+    Failed,
+}
+
+/// Run `cmd` to completion, giving up after `timeout` (`None` = no limit).
+///
+/// git stays in our process group, so a terminal Ctrl-C reaches it too. The
+/// output pipes are drained on threads so a chatty child cannot deadlock
+/// against a full pipe buffer while we poll. Those threads hand their bytes
+/// back over a channel, and we wait for them only until the same deadline: a
+/// descendant of git that inherited the pipes and outlives it (a hook, a
+/// daemonised helper) would otherwise keep them open and defeat the timeout.
+/// On expiry we `kill()` and reap the git process itself (no zombie) and
+/// report a timeout. Reader threads, and any such lingering descendant, are
+/// left to finish on their own; they are not killed.
+fn run_with_timeout(mut cmd: Command, timeout: Option<Duration>) -> Run {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let Ok(mut child) = cmd.spawn() else {
+        return Run::Failed;
+    };
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(_) => {
+                reap(&mut child);
+                return Run::Failed;
+            }
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            reap(&mut child);
+            return Run::TimedOut;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    let (Some(stdout), Some(stderr)) = (collect(&out, deadline), collect(&err, deadline)) else {
+        return Run::TimedOut;
+    };
+    Run::Done(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Read the whole of `pipe` on a thread; the bytes arrive on the channel.
+fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+/// Wait for a reader's bytes until `deadline`; `None` on expiry.
+fn collect(rx: &mpsc::Receiver<Vec<u8>>, deadline: Option<Instant>) -> Option<Vec<u8>> {
+    match deadline {
+        Some(d) => rx
+            .recv_timeout(d.saturating_duration_since(Instant::now()))
+            .ok(),
+        None => rx.recv().ok(),
+    }
+}
+
+/// Kill the git process and reap it so it does not linger as a zombie.
+fn reap(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub fn get_repo_info(path: &Path, timeout: Option<Duration>) -> RepoInfo {
     let mut info = RepoInfo::placeholder(path);
 
-    match git_cmd(path)
-        .args([
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--ignore-submodules=all",
-        ])
-        .output()
-    {
-        Ok(output) if output.status.success() => {
+    match run_with_timeout(
+        {
+            let mut c = git_cmd(path);
+            c.args([
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--ignore-submodules=all",
+            ]);
+            c
+        },
+        timeout,
+    ) {
+        Run::Done(output) if output.status.success() => {
             if let Ok(stdout) = String::from_utf8(output.stdout) {
                 parse_status(&stdout, &mut info);
+                info.status_ok = true;
             }
+        }
+        Run::TimedOut => {
+            // A repo that hangs on status will hang on the rest too.
+            info.branch = "(timeout)".into();
+            return info;
         }
         _ => info.branch = "(error)".into(),
     }
 
-    if let Ok(output) = git_cmd(path).args(["remote", "get-url", "origin"]).output()
-        && output.status.success()
-        && let Ok(stdout) = String::from_utf8(output.stdout)
-    {
-        info.org = parse_org(stdout.trim());
+    let mut remote = git_cmd(path);
+    remote.args(["remote", "get-url", "origin"]);
+    match run_with_timeout(remote, timeout) {
+        Run::Done(output) if output.status.success() => {
+            if let Ok(stdout) = String::from_utf8(output.stdout) {
+                info.org = parse_org(stdout.trim());
+            }
+        }
+        Run::TimedOut => return info,
+        _ => {}
     }
 
-    if let Ok(output) = git_cmd(path)
-        .args(["log", "-1", "--no-show-signature", "--format=%an"])
-        .output()
+    let mut log = git_cmd(path);
+    log.args(["log", "-1", "--no-show-signature", "--format=%an"]);
+    if let Run::Done(output) = run_with_timeout(log, timeout)
         && output.status.success()
         && let Ok(stdout) = String::from_utf8(output.stdout)
     {
@@ -281,7 +388,7 @@ mod tests {
         run_git(path, &["add", "."]);
         run_git(path, &["commit", "-q", "-m", "init"]);
 
-        let info = get_repo_info(path);
+        let info = get_repo_info(path, None);
         assert_eq!(info.author, "Test Author");
     }
 }

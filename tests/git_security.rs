@@ -26,7 +26,7 @@ fn fsmonitor_does_not_run() {
             &format!("touch {}", marker.display()),
         ],
     );
-    let info = get_repo_info(&repo);
+    let info = get_repo_info(&repo, None);
     assert_eq!(info.branch, "main");
     assert!(!marker.exists(), "core.fsmonitor was executed");
 }
@@ -48,7 +48,7 @@ fn log_signature_program_does_not_run() {
         &repo,
         &["config", "--local", "gpg.program", script.to_str().unwrap()],
     );
-    let info = get_repo_info(&repo);
+    let info = get_repo_info(&repo, None);
     assert!(!marker.exists(), "gpg.program was executed");
     assert_eq!(info.author, "Test");
 }
@@ -56,7 +56,7 @@ fn log_signature_program_does_not_run() {
 #[test]
 fn non_git_dir_reports_error() {
     let tmp = tempfile::tempdir().unwrap();
-    assert_eq!(get_repo_info(tmp.path()).branch, "(error)");
+    assert_eq!(get_repo_info(tmp.path(), None).branch, "(error)");
 }
 
 /// Rewrite HEAD as a commit carrying a (fake) `gpgsig` header, so that

@@ -7,8 +7,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- Each git command now has a deadline (default 5 s, `git_timeout_secs` in
+  `config.toml`, `0` disables it). A repo that exceeds it shows `(timeout)`
+  as its branch and its git process is killed.
+- A scan root that is itself a git repo is now listed (e.g. `gnav -r .`
+  inside a repo).
+
 ### Changed
 
+- **Breaking:** the `--depth` flag now counts directory levels below the
+  root (`--depth 1` means direct children, `0` checks only the root). Add 1
+  to the value you used before.
+- New config key `max_depth` with the same meaning (default 5, which reaches
+  the same repos as the old default of 4). `--reset` and first run write it.
+- **Breaking:** git-nav no longer falls back to `/` when `HOME` is unset. It
+  exits 1 with a message unless you pass `--root` and set an absolute
+  `XDG_CONFIG_HOME`; `--config-path` errors the same way.
 - **Breaking:** `--init` now rejects unknown shells with an error (exit 1)
   instead of printing the bash snippet.
 - Error messages now include the file they refer to (e.g. config parse errors
@@ -16,8 +32,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - The plain-text fallback list (used when stderr isn't a terminal) no longer
   writes ANSI colour codes into pipes and logs.
 
+### Deprecated
+
+- `depth` in `config.toml` is deprecated in favour of `max_depth`. Existing
+  configs keep working unchanged: `depth = N` is read as `max_depth = N + 1`
+  unless `max_depth` is also set.
+
 ### Fixed
 
+- The STATUS column shows `-` instead of "clean" when `git status` fails or
+  times out.
 - Ctrl- and Alt-modified keys no longer type into the filter.
 - Non-UTF-8 command-line arguments no longer panic.
 - Wide characters (CJK/emoji) align correctly in the fallback list.

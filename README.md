@@ -77,12 +77,25 @@ and stores your answer at `~/.config/git-nav/config.toml`
 
 ```toml
 root = "/Users/you/projects"
-depth = 4
+max_depth = 5
+# git_timeout_secs = 5
 ```
+
+- `max_depth` is how many directory levels below `root` are searched for repos:
+  `1` finds `root/a`, `2` finds `root/group/proj`, `0` checks only `root`
+  itself. If `root` is itself a repo, it is listed. Default 5.
+- `depth` (0.2.x) is deprecated but still read: a config with `depth = N` and
+  no `max_depth` behaves as `max_depth = N + 1`, so it reaches the same repos
+  as before. If both are present, `max_depth` wins. Nothing writes `depth`.
+- `git_timeout_secs` (optional, default 5) is the deadline for each git
+  command per repo. A repo that exceeds it shows `(timeout)` as its branch.
+  `0` disables the deadline.
 
 - `git-nav --reset` re-runs the prompt.
 - `git-nav --config-path` prints the file location.
 - `git-nav --root PATH` and `--depth N` override the file per-invocation.
+- `HOME` must be set, unless you pass `--root` and set an absolute
+  `XDG_CONFIG_HOME`.
 
 ## Keys (TUI)
 
