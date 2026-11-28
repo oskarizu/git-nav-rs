@@ -139,14 +139,23 @@ fn install_into(rc: &Path, block: &str) -> io::Result<()> {
         fs::create_dir_all(parent).map_err(|e| with_path(parent, "cannot create", e))?;
     }
 
+    // Backup and temp file get the rc's own permission bits from the start, so
+    // a 0600 rc never leaves a more readable copy behind. A brand-new rc gets
+    // 0644, matching what shells create for ordinary dotfiles.
+    let mode = match fs::metadata(&target) {
+        Ok(m) => mode_bits(&m),
+        Err(_) => 0o644,
+    };
+
     if let Some(prev) = &existing {
         let bak = sibling(&target, ".git-nav.bak");
-        fs::write(&bak, prev).map_err(|e| with_path(&bak, "cannot write backup", e))?;
+        write_with_mode(&bak, prev.as_bytes(), mode)
+            .map_err(|e| with_path(&bak, "cannot write backup", e))?;
     }
 
     let tmp = sibling(&target, ".git-nav.tmp");
     let result = (|| {
-        fs::write(&tmp, &updated)?;
+        write_with_mode(&tmp, updated.as_bytes(), mode)?;
         if existing.is_some() {
             fs::set_permissions(&tmp, fs::metadata(&target)?.permissions())?;
         }
@@ -157,6 +166,43 @@ fn install_into(rc: &Path, block: &str) -> io::Result<()> {
         return Err(with_path(&target, "cannot write", e));
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn mode_bits(m: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    m.permissions().mode() & 0o777
+}
+
+#[cfg(not(unix))]
+fn mode_bits(_: &fs::Metadata) -> u32 {
+    0o644
+}
+
+/// Write `data` to a brand-new file at `path` with `mode`. Any existing entry
+/// (a leftover file, or a planted symlink, which is removed rather than
+/// followed) is deleted first, and `create_new` (O_EXCL) refuses to follow or
+/// reuse anything that appears in between.
+#[cfg(unix)]
+fn write_with_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)?;
+    f.set_permissions(fs::Permissions::from_mode(mode))?; // undo any umask surprise
+    f.write_all(data)
+}
+
+#[cfg(not(unix))]
+fn write_with_mode(path: &Path, data: &[u8], _mode: u32) -> io::Result<()> {
+    fs::write(path, data)
 }
 
 fn rc_file_for(shell: &str) -> crate::Result<PathBuf> {
@@ -507,5 +553,72 @@ mod tests {
             fs::read_to_string(dir.path().join(".bashrc.git-nav.bak")).unwrap(),
             "orig\n"
         );
+    }
+
+    #[cfg(unix)]
+    fn mode_of(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(p: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_backup_keeps_private_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        fs::write(&rc, "export SECRET=1\n").unwrap();
+        set_mode(&rc, 0o600);
+        install_into(&rc, &block()).unwrap();
+        assert_eq!(mode_of(&rc), 0o600);
+        assert_eq!(mode_of(&dir.path().join(".bashrc.git-nav.bak")), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_tightens_preexisting_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        let bak = dir.path().join(".bashrc.git-nav.bak");
+        fs::write(&rc, "export SECRET=1\n").unwrap();
+        set_mode(&rc, 0o600);
+        fs::write(&bak, "stale\n").unwrap();
+        set_mode(&bak, 0o644);
+        install_into(&rc, &block()).unwrap();
+        assert_eq!(mode_of(&bak), 0o600);
+        assert_eq!(fs::read_to_string(&bak).unwrap(), "export SECRET=1\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_replaces_preexisting_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        let tmp = dir.path().join(".bashrc.git-nav.tmp");
+        fs::write(&rc, "export SECRET=1\n").unwrap();
+        set_mode(&rc, 0o600);
+        fs::write(&tmp, "leftover\n").unwrap();
+        set_mode(&tmp, 0o644);
+        install_into(&rc, &block()).unwrap();
+        assert!(!tmp.exists());
+        assert_eq!(mode_of(&rc), 0o600);
+        assert!(fs::read_to_string(&rc).unwrap().contains("SNIP"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_new_rc_is_0644() {
+        // 0644 matches ordinary dotfiles; the process umask may only tighten it.
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".zshrc");
+        install_into(&rc, &block()).unwrap();
+        let mode = mode_of(&rc);
+        assert!(mode == 0o644 || mode == 0o600, "mode {mode:o}");
+        assert_eq!(mode & 0o133, 0);
     }
 }

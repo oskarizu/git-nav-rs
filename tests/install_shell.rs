@@ -363,3 +363,147 @@ fn crlf_block_replaced_without_loss_and_idempotent() {
     assert!(run(t.path()).status.success());
     assert_eq!(fs::read(&rc).unwrap(), first);
 }
+
+fn rc_with(t: &Path, m: u32) -> std::path::PathBuf {
+    let rc = t.join(".bashrc");
+    fs::write(&rc, "export SECRET=1\n").unwrap();
+    fs::set_permissions(&rc, fs::Permissions::from_mode(m)).unwrap();
+    rc
+}
+
+#[test]
+fn backup_mode_follows_rc_0600_and_0640() {
+    for m in [0o600, 0o640] {
+        let t = tempfile::tempdir().unwrap();
+        let rc = rc_with(t.path(), m);
+        assert!(run(t.path()).status.success());
+        assert_eq!(mode(&rc), m);
+        assert_eq!(mode(&t.path().join(".bashrc.git-nav.bak")), m);
+    }
+}
+
+#[test]
+fn setuid_sticky_bits_not_copied() {
+    let t = tempfile::tempdir().unwrap();
+    let rc = rc_with(t.path(), 0o600);
+    fs::set_permissions(&rc, fs::Permissions::from_mode(0o4600)).unwrap();
+    assert!(run(t.path()).status.success());
+    let full = fs::metadata(t.path().join(".bashrc.git-nav.bak"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(full & 0o7000, 0);
+    assert_eq!(full & 0o777, 0o600);
+}
+
+#[test]
+fn tmp_symlink_is_not_written_through() {
+    let t = tempfile::tempdir().unwrap();
+    let rc = rc_with(t.path(), 0o600);
+    let victim = t.path().join("victim");
+    fs::write(&victim, "victim\n").unwrap();
+    fs::set_permissions(&victim, fs::Permissions::from_mode(0o644)).unwrap();
+    symlink(&victim, t.path().join(".bashrc.git-nav.tmp")).unwrap();
+    assert!(run(t.path()).status.success());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "victim\n");
+    assert_eq!(mode(&victim), 0o644);
+    assert!(fs::read_to_string(&rc).unwrap().contains(S));
+}
+
+// A planted .git-nav.bak symlink is replaced, never written through.
+#[test]
+fn bak_symlink_is_not_written_through() {
+    let t = tempfile::tempdir().unwrap();
+    rc_with(t.path(), 0o600);
+    let victim = t.path().join("victim");
+    fs::write(&victim, "victim\n").unwrap();
+    fs::set_permissions(&victim, fs::Permissions::from_mode(0o644)).unwrap();
+    symlink(&victim, t.path().join(".bashrc.git-nav.bak")).unwrap();
+    let _ = run(t.path());
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "victim\n");
+    assert_eq!(mode(&victim), 0o644);
+}
+
+#[test]
+fn identical_reinstall_writes_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    rc_with(t.path(), 0o600);
+    assert!(run(t.path()).status.success());
+    let bak = t.path().join(".bashrc.git-nav.bak");
+    fs::remove_file(&bak).unwrap();
+    assert!(run(t.path()).status.success());
+    assert!(!bak.exists());
+}
+
+fn names(d: &Path) -> Vec<String> {
+    let mut v: Vec<_> = fs::read_dir(d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn directory_at_bak_path_aborts_untouched() {
+    let t = tempfile::tempdir().unwrap();
+    let rc = rc_with(t.path(), 0o600);
+    fs::create_dir(t.path().join(".bashrc.git-nav.bak")).unwrap();
+    let o = run(t.path());
+    assert!(!o.status.success());
+    assert_eq!(fs::read_to_string(&rc).unwrap(), "export SECRET=1\n");
+    assert_eq!(mode(&rc), 0o600);
+    assert_eq!(names(t.path()), [".bashrc", ".bashrc.git-nav.bak"]);
+    assert_eq!(
+        fs::read_dir(t.path().join(".bashrc.git-nav.bak"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn directory_at_tmp_path_aborts_untouched() {
+    let t = tempfile::tempdir().unwrap();
+    let rc = rc_with(t.path(), 0o600);
+    fs::create_dir(t.path().join(".bashrc.git-nav.tmp")).unwrap();
+    let o = run(t.path());
+    assert!(!o.status.success());
+    assert_eq!(fs::read_to_string(&rc).unwrap(), "export SECRET=1\n");
+    assert_eq!(mode(&rc), 0o600);
+    assert_eq!(
+        fs::read_dir(t.path().join(".bashrc.git-nav.tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
+    eprintln!("entries: {:?}", names(t.path()));
+    assert!(names(t.path()).iter().all(|n| n != "victim"));
+}
+
+#[test]
+fn dangling_bak_symlink_creates_nothing_at_target() {
+    let t = tempfile::tempdir().unwrap();
+    rc_with(t.path(), 0o600);
+    let ghost = t.path().join("ghost");
+    symlink(&ghost, t.path().join(".bashrc.git-nav.bak")).unwrap();
+    assert!(run(t.path()).status.success());
+    assert!(!ghost.exists());
+    assert!(fs::symlink_metadata(&ghost).is_err());
+}
+
+#[test]
+fn readonly_dir_0500_with_0600_rc_errors_cleanly() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let rc = rc_with(t.path(), 0o600);
+    fs::set_permissions(t.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    let o = run(t.path());
+    let n = names(t.path());
+    fs::set_permissions(t.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!o.status.success());
+    assert_eq!(n, [".bashrc"]);
+    assert_eq!(fs::read_to_string(&rc).unwrap(), "export SECRET=1\n");
+}

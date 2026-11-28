@@ -9,6 +9,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -64,7 +65,7 @@ jobs:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # fish is needed so the fish quoting checks actually run.
-      - run: sudo apt-get install -y fish
+      - run: sudo apt-get update && sudo apt-get install -y fish
       - run: cargo build --locked --verbose
       - run: cargo test --locked --verbose
 

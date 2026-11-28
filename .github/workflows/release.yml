@@ -53,7 +53,7 @@ jobs:
           fi
 
       # fish is needed so the fish quoting checks actually run.
-      - run: sudo apt-get install -y fish
+      - run: sudo apt-get update && sudo apt-get install -y fish
 
       - run: cargo test --locked
 
