@@ -92,25 +92,22 @@ pub fn get_repo_info(path: &Path) -> RepoInfo {
         _ => info.branch = "(error)".into(),
     }
 
-    if let Ok(output) = git_cmd(path).args(["remote", "get-url", "origin"]).output() {
-        if output.status.success() {
-            if let Ok(stdout) = String::from_utf8(output.stdout) {
-                info.org = parse_org(stdout.trim());
-            }
-        }
+    if let Ok(output) = git_cmd(path).args(["remote", "get-url", "origin"]).output()
+        && output.status.success()
+        && let Ok(stdout) = String::from_utf8(output.stdout)
+    {
+        info.org = parse_org(stdout.trim());
     }
 
     if let Ok(output) = git_cmd(path)
         .args(["log", "-1", "--no-show-signature", "--format=%an"])
         .output()
+        && output.status.success()
+        && let Ok(stdout) = String::from_utf8(output.stdout)
     {
-        if output.status.success() {
-            if let Ok(stdout) = String::from_utf8(output.stdout) {
-                let author = stdout.trim();
-                if !author.is_empty() {
-                    info.author = author.to_string();
-                }
-            }
+        let author = stdout.trim();
+        if !author.is_empty() {
+            info.author = author.to_string();
         }
     }
 
