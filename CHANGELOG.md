@@ -13,13 +13,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   instead of printing the bash snippet.
 - Error messages now include the file they refer to (e.g. config parse errors
   name the config path).
+- The plain-text fallback list (used when stderr isn't a terminal) no longer
+  writes ANSI colour codes into pipes and logs.
 
 ### Fixed
 
 - Ctrl- and Alt-modified keys no longer type into the filter.
 - Non-UTF-8 command-line arguments no longer panic.
+- Wide characters (CJK/emoji) align correctly in the fallback list.
 - An empty or relative `XDG_CONFIG_HOME` is now ignored, per the XDG spec,
   instead of producing a config path relative to the current directory.
+
+### Security
+
+- Bidi and zero-width characters in repo names, branches and authors are
+  neutralised in the fallback list.
 
 ## [0.2.3] - 2026-11-28
 

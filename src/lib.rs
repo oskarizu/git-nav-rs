@@ -1,9 +1,11 @@
 //! git-nav: a fast interactive navigator for local git repositories.
 //!
 //! The binary walks a configured root directory, gathers status for every
-//! git repo it finds (in parallel), then hands the list off to a fullscreen
+//! git repo it finds (in parallel), then hands the list off to an inline
 //! TUI selector. On selection, the chosen repo's path is printed to stdout
 //! so a shell wrapper can `cd` into it.
+//!
+//! The library API is internal to the binary and carries no semver guarantees.
 
 pub mod cli;
 pub mod config;
@@ -97,7 +99,9 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
     let selection = if stderr_is_tty {
         ui::tui::select(&infos)?
     } else {
-        ui::render::print_table(&infos, &mut io::stderr().lock())?;
+        // The fallback only runs when stderr is not a terminal (a pipe or a
+        // log), so it never emits colour codes.
+        ui::render::print_table(&infos, &mut io::stderr().lock(), false)?;
         prompt_number(&infos)
     };
 

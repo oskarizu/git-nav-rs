@@ -105,6 +105,11 @@ own name narrows to repos you touched last.
 Repo discovery and per-repo `git status` are parallel (rayon). On my
 laptop, 50 repos with ~100 git subprocesses land in ~275ms end-to-end.
 
+## Platform support
+
+macOS and Linux. Windows is not supported: git-nav uses `/dev/tty` and
+POSIX/fish shell snippets.
+
 ## Non-TTY fallback
 
 If stderr isn't a TTY (piped, in a script, etc.) `git-nav` falls back

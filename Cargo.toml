@@ -29,6 +29,7 @@ ratatui = "0.30"
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

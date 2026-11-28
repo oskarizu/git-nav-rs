@@ -73,6 +73,34 @@ fn assert_no_ansi(s: &str) {
 }
 
 #[test]
+fn fallback_has_no_colour_in_a_pipe_with_or_without_no_color() {
+    let (_t, root) = root();
+    make_repo(&root.join("alpha"));
+    let plain = run_root(&root, &[], "1\n");
+    assert_eq!(plain.status.code(), Some(0));
+    assert!(!stderr(&plain).contains("\x1b["), "{}", stderr(&plain));
+
+    let args: Vec<&OsStr> = vec![OsStr::new("--root"), root.as_os_str()];
+    let home = TempDir::new().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_git-nav"))
+        .args(&args)
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join("xdg"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(b"1\n");
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    assert!(!stderr(&o).contains("\x1b["), "{}", stderr(&o));
+}
+
+#[test]
 fn version_prints_exact_line() {
     for flag in ["--version", "-V"] {
         let o = run(&[flag], "");

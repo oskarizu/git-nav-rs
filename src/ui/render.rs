@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 use std::io::{self, Write};
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::git::RepoInfo;
 
 const RESET: &str = "\x1b[0m";
@@ -12,21 +14,40 @@ const YELLOW: &str = "\x1b[33m";
 const RED: &str = "\x1b[31m";
 const CYAN: &str = "\x1b[36m";
 
-/// Replace every control character (C0, DEL and C1) with U+FFFD so
-/// repo-derived strings cannot inject escape sequences into the terminal.
+/// Bidi controls and invisible format characters that can visually spoof names.
+fn is_spoofing(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{061c}'
+    )
+}
+
+fn is_unsafe(c: char) -> bool {
+    c.is_control() || is_spoofing(c)
+}
+
+/// Replace every control character (C0, DEL and C1) and every bidi or
+/// zero-width format character with U+FFFD so repo-derived strings cannot
+/// inject escape sequences or spoof names in the terminal.
 /// Borrows when nothing needs replacing.
 pub fn sanitize(s: &str) -> Cow<'_, str> {
-    if !s.chars().any(char::is_control) {
+    if !s.chars().any(is_unsafe) {
         return Cow::Borrowed(s);
     }
     Cow::Owned(
         s.chars()
-            .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+            .map(|c| if is_unsafe(c) { '\u{fffd}' } else { c })
             .collect(),
     )
 }
 
-pub fn print_table(infos: &[RepoInfo], out: &mut impl Write) -> io::Result<()> {
+/// Print the fallback table. SGR colour codes are emitted only when `color` is set.
+pub fn print_table(infos: &[RepoInfo], out: &mut impl Write, color: bool) -> io::Result<()> {
     let headers = ["#", "REPO", "ORG", "BRANCH", "AUTHOR", "SHA", "STATUS"];
     let rows: Vec<[String; 7]> = infos
         .iter()
@@ -39,7 +60,7 @@ pub fn print_table(infos: &[RepoInfo], out: &mut impl Write) -> io::Result<()> {
                 sanitize(&info.branch).into_owned(),
                 sanitize(&info.author).into_owned(),
                 sanitize(&info.sha).into_owned(),
-                format_status_ansi(info),
+                format_status(info, color),
             ]
         })
         .collect();
@@ -66,7 +87,11 @@ pub fn print_table(infos: &[RepoInfo], out: &mut impl Write) -> io::Result<()> {
     };
 
     let header_row: Vec<String> = headers.iter().map(ToString::to_string).collect();
-    writeln!(out, "{BOLD}{}{RESET}", format_row(&header_row))?;
+    if color {
+        writeln!(out, "{BOLD}{}{RESET}", format_row(&header_row))?;
+    } else {
+        writeln!(out, "{}", format_row(&header_row))?;
+    }
     writeln!(
         out,
         "{}",
@@ -82,18 +107,25 @@ pub fn print_table(infos: &[RepoInfo], out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-pub fn format_status_ansi(info: &RepoInfo) -> String {
+pub fn format_status(info: &RepoInfo, color: bool) -> String {
+    let paint = |code: &str, text: String| {
+        if color {
+            format!("{code}{text}{RESET}")
+        } else {
+            text
+        }
+    };
     let mut parts: Vec<String> = Vec::new();
     if info.dirty > 0 {
-        parts.push(format!("{YELLOW}{} changed{RESET}", info.dirty));
+        parts.push(paint(YELLOW, format!("{} changed", info.dirty)));
     } else {
-        parts.push(format!("{GREEN}clean{RESET}"));
+        parts.push(paint(GREEN, "clean".to_string()));
     }
     if info.ahead > 0 {
-        parts.push(format!("{CYAN}\u{2191}{}{RESET}", info.ahead));
+        parts.push(paint(CYAN, format!("\u{2191}{}", info.ahead)));
     }
     if info.behind > 0 {
-        parts.push(format!("{RED}\u{2193}{}{RESET}", info.behind));
+        parts.push(paint(RED, format!("\u{2193}{}", info.behind)));
     }
     parts.join(" ")
 }
@@ -117,7 +149,7 @@ pub fn strip_ansi(s: &str) -> String {
 }
 
 pub fn vlen(s: &str) -> usize {
-    strip_ansi(s).chars().count()
+    strip_ansi(s).width()
 }
 
 #[cfg(test)]
@@ -161,7 +193,7 @@ mod tests {
             author: "x\x1b]0;pwn\x07y".into(),
         };
         let mut buf: Vec<u8> = Vec::new();
-        print_table(&[info], &mut buf).unwrap();
+        print_table(&[info], &mut buf, true).unwrap();
         let text = String::from_utf8(buf).unwrap();
         assert!(!text.contains('\x07'));
         assert!(!text.contains("\x1b]0;"));
@@ -176,5 +208,58 @@ mod tests {
             assert!(body[..end].chars().all(|c| c.is_ascii_digit() || c == ';'));
         }
         assert!(escs > 0);
+    }
+
+    fn info(name: &str) -> RepoInfo {
+        RepoInfo {
+            name: name.into(),
+            path: "/tmp/x".into(),
+            branch: "main".into(),
+            sha: "abc1234".into(),
+            ahead: 1,
+            behind: 0,
+            dirty: 1,
+            org: "org".into(),
+            author: "me".into(),
+        }
+    }
+
+    fn table(infos: &[RepoInfo], color: bool) -> String {
+        let mut buf: Vec<u8> = Vec::new();
+        print_table(infos, &mut buf, color).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn no_color_has_no_escapes() {
+        assert!(!table(&[info("alpha")], false).contains('\x1b'));
+    }
+
+    #[test]
+    fn color_has_sgr_codes() {
+        assert!(table(&[info("alpha")], true).contains("\x1b["));
+    }
+
+    #[test]
+    fn wide_names_align_with_ascii() {
+        let text = table(&[info("alpha"), info("日本語"), info("🦀🦀")], false);
+        let cols: Vec<usize> = text
+            .lines()
+            .filter(|l| l.contains("org"))
+            .map(|l| {
+                let at = l.find("org").unwrap();
+                l[..at].width()
+            })
+            .collect();
+        assert_eq!(cols.len(), 3);
+        assert!(cols.iter().all(|c| *c == cols[0]), "{cols:?}\n{text}");
+    }
+
+    #[test]
+    fn sanitize_replaces_spoofing_format_chars() {
+        let out = sanitize("a\u{202e}b\u{200b}c\u{feff}d\u{061c}e\u{2066}f");
+        assert_eq!(out, "a\u{fffd}b\u{fffd}c\u{fffd}d\u{fffd}e\u{fffd}f");
+        assert!(matches!(sanitize("café"), Cow::Borrowed("café")));
+        assert!(matches!(sanitize("日本語"), Cow::Borrowed("日本語")));
     }
 }

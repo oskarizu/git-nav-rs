@@ -476,6 +476,7 @@ dependencies = [
  "serde",
  "tempfile",
  "toml",
+ "unicode-width",
 ]
 
 [[package]]
