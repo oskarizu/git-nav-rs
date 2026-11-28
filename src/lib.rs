@@ -16,6 +16,8 @@ pub mod ui;
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use cli::{Command, ParsedArgs};
@@ -105,14 +107,16 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
         prompt_number(&infos)
     };
 
-    let Some(idx) = selection else {
+    let Some(path) = selection else {
         return Ok(ExitCode::SUCCESS);
     };
 
-    let path = &infos[idx].path;
     if stdout_is_tty {
         eprintln!();
-        eprintln!("Selected: {}", ui::render::sanitize(path));
+        eprintln!(
+            "Selected: {}",
+            ui::render::sanitize(&path.to_string_lossy())
+        );
         eprintln!();
         eprintln!("cd didn't happen because git-nav was run directly.");
         eprintln!("Install the shell wrapper once with:  git-nav --install-shell");
@@ -120,12 +124,20 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
     } else {
         // Raw on purpose: the shell wrapper `cd`s into exactly this path, so it
         // must not be sanitised. stdout is captured, never shown to the terminal.
-        println!("{path}");
+        write_selection(&mut io::stdout().lock(), &path)?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn prompt_number(infos: &[git::RepoInfo]) -> Option<usize> {
+/// Write the selected path to `out` as raw bytes plus a newline, so non-UTF-8
+/// paths round-trip exactly.
+fn write_selection(out: &mut impl Write, path: &Path) -> io::Result<()> {
+    out.write_all(path.as_os_str().as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+fn prompt_number(infos: &[git::RepoInfo]) -> Option<PathBuf> {
     eprint!("\nSelect # to cd into (Enter to quit): ");
     io::stderr().flush().ok();
     let mut input = String::new();
@@ -137,7 +149,7 @@ fn prompt_number(infos: &[git::RepoInfo]) -> Option<usize> {
         return None;
     }
     match choice.parse::<usize>() {
-        Ok(n) if (1..=infos.len()).contains(&n) => Some(n - 1),
+        Ok(n) if (1..=infos.len()).contains(&n) => Some(infos[n - 1].path.clone()),
         _ => {
             eprintln!("Invalid selection.");
             None
@@ -165,4 +177,18 @@ fn print_help() {
     println!("        --install-shell   Append the shell function to your rc file");
     println!("    -h, --help            Show this help");
     println!("    -V, --version         Show version");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn write_selection_emits_exact_non_utf8_bytes() {
+        let path = PathBuf::from(OsStr::from_bytes(b"/tmp/r\xff/repo"));
+        let mut out = Vec::new();
+        write_selection(&mut out, &path).unwrap();
+        assert_eq!(out, b"/tmp/r\xff/repo\n");
+    }
 }

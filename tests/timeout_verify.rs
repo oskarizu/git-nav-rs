@@ -116,7 +116,7 @@ fn large_git_output_does_not_deadlock_and_is_fully_read() {
 fn many_hung_repos_time_out_in_parallel_waves() {
     // 20 repos, 1 s timeout. Bounded by ceil(20 / rayon threads) waves (rayon
     // defaults to the core count), plus slack for CI load.
-    let e = Env::new(Some("#!/bin/sh\nsleep 30 &\nwait\n"));
+    let e = Env::new(Some("#!/bin/sh\nexec sleep 30\n"));
     for i in 0..20 {
         e.repo(&format!("r{i:02}"));
     }
@@ -152,7 +152,7 @@ fn zero_timeout_means_no_deadline() {
 fn status_timeout_skips_remote_and_log_calls() {
     let calls = TempDir::new().unwrap();
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> {}/calls\nsleep 30 &\nwait\n",
+        "#!/bin/sh\necho \"$*\" >> {}/calls\nexec sleep 30\n",
         calls.path().display()
     );
     let e = Env::new(Some(&script));
@@ -163,8 +163,16 @@ fn status_timeout_skips_remote_and_log_calls() {
     ));
     let (o, _) = e.run(&[]);
     assert!(err(&o).contains("(timeout)"));
-    let log = fs::read_to_string(calls.path().join("calls")).unwrap();
-    assert_eq!(log.lines().count(), 1, "calls after timeout: {log}");
+    // Under heavy load the 1 s timeout can fire before the fake git's shell
+    // has run its first `echo`, in which case the log file never exists. That
+    // is "no calls", not an error. The invariant is at most one call (status):
+    // the remote and log calls must be skipped after the timeout.
+    let log = match fs::read_to_string(calls.path().join("calls")) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => panic!("reading calls log: {e}"),
+    };
+    assert!(log.lines().count() <= 1, "calls after timeout: {log}");
 }
 
 #[test]

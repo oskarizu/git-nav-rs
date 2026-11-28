@@ -4,6 +4,7 @@
 //! and stdout stays clean for the caller shell function.
 
 use std::io;
+use std::path::PathBuf;
 
 use crossterm::cursor::{Hide, MoveToColumn, MoveUp, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -54,7 +55,7 @@ impl Drop for TerminalGuard {
 /// stdin. When the shell wrapper runs `$(git-nav …)`, stdout is a pipe
 /// (not the tty), so the query vanishes and crossterm times out. We
 /// redirect stdout to `/dev/tty` for the picker's lifetime, then restore
-/// it so `println!("{path}")` still lands in the wrapper's pipe.
+/// it so the selected path still lands in the wrapper's pipe.
 #[cfg(unix)]
 struct StdoutToTty {
     saved: libc::c_int,
@@ -111,7 +112,7 @@ impl Drop for StdoutToTty {
     }
 }
 
-pub fn select(infos: &[RepoInfo]) -> crate::Result<Option<usize>> {
+pub fn select(infos: &[RepoInfo]) -> crate::Result<Option<PathBuf>> {
     // Order matters: the stdout redirect must exist before ratatui's
     // first draw (which queries cursor position), and must outlive the
     // terminal guard so cleanup ANSI sequences also land on the tty.
@@ -160,7 +161,7 @@ fn picker_height(term_h: u16, repo_count: usize) -> u16 {
 fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stderr>>,
     infos: &[RepoInfo],
-) -> crate::Result<Option<usize>> {
+) -> crate::Result<Option<PathBuf>> {
     let mut filter = String::new();
     let mut state = TableState::default();
     state.select(Some(0));
@@ -196,7 +197,7 @@ fn run_loop(
                 if let Some(cur) = state.selected()
                     && let Some(&idx) = filtered.get(cur)
                 {
-                    return Ok(Some(idx));
+                    return Ok(Some(infos[idx].path.clone()));
                 }
             }
             KeyCode::Up => move_selection(&mut state, -1, filtered.len()),
@@ -409,7 +410,7 @@ mod tests {
     fn ri(name: &str, org: &str, branch: &str, author: &str) -> RepoInfo {
         RepoInfo {
             name: name.into(),
-            path: format!("/tmp/{name}"),
+            path: format!("/tmp/{name}").into(),
             branch: branch.into(),
             sha: "abc1234".into(),
             ahead: 0,

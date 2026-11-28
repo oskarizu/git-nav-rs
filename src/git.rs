@@ -14,7 +14,7 @@ use rayon::prelude::*;
 #[derive(Debug, Clone)]
 pub struct RepoInfo {
     pub name: String,
-    pub path: String,
+    pub path: PathBuf,
     pub branch: String,
     pub sha: String,
     pub ahead: u32,
@@ -35,7 +35,7 @@ impl RepoInfo {
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_string(),
-            path: path.to_string_lossy().to_string(),
+            path: path.to_path_buf(),
             branch: "-".into(),
             sha: "-".into(),
             ahead: 0,

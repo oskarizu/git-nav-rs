@@ -490,12 +490,14 @@ fn pid_gone(pidfile: &Path) -> bool {
     false
 }
 
-/// A fake git that records its own pid, then blocks for 30 s. Only the git
-/// process itself is killed on timeout; its background `sleep` is left to
-/// finish on its own.
+/// A fake git that records its own pid, then blocks for 30 s. It `exec`s
+/// `sleep`, so the pid is the process the timeout kills and nothing outlives
+/// it. A lingering background `sleep` could hold pipe fds that std's
+/// non-atomic pipe creation on macOS leaks into concurrently spawned
+/// children, making an unrelated test's `wait_with_output` block for 30 s.
 fn hanging_git(pids: &Path) -> String {
     format!(
-        "#!/bin/sh\necho $$ > {0}/git.pid\nsleep 30 &\necho $! > {0}/sleep.pid\nwait\n",
+        "#!/bin/sh\necho $$ > {0}/git.pid\nexec sleep 30\n",
         pids.display()
     )
 }
@@ -640,14 +642,7 @@ fn non_utf8_root_directory_with_repo_is_accepted() {
     assert!(!err.contains("panicked"), "{err}");
     assert_eq!(o.status.code(), Some(0), "{err}");
 
-    // TODO(phase 3 R1): RepoInfo.path is still built with to_string_lossy,
-    // so the printed path is mangled for non-UTF-8 directories. Once R1
-    // makes it a PathBuf, assert the exact bytes instead:
-    //   stdout == repo.into_os_string().into_vec() + b"\n"
-    let _ = repo.into_os_string().into_vec();
-    assert!(
-        o.stdout.ends_with(b"/repo\n"),
-        "stdout was {:?}",
-        String::from_utf8_lossy(&o.stdout)
-    );
+    let mut want = repo.into_os_string().into_vec();
+    want.push(b'\n');
+    assert_eq!(o.stdout, want);
 }

@@ -7,6 +7,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- Repositories in directories with non-UTF-8 names are now selected with their
+  exact path.
+
 ## [0.3.0] - 2026-11-28
 
 ### Added
