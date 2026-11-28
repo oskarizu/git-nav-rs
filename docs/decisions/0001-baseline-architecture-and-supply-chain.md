@@ -19,7 +19,7 @@ The following is decided; see Implementation above for what has landed.
 - Errors: anyhow with context; the lib API is internal, with no semver guarantees.
 - Tests never mutate process env and run git isolated from global/system config.
 - Supply chain: all actions pinned by full SHA with version comments; least-privilege permissions (contents: read by default, write and attestation permissions only on the release job); `--locked` everywhere; build provenance via actions/attest; releases created as drafts, assets attached, then published (immutable releases); tag/version check and tests before build; weekly cargo-audit; Dependabot with cooldowns.
-- Distribution: GitHub Release tarballs and manual `cargo publish` with a crate-scoped, expiring token. (Homebrew is recorded separately when phase 4 starts.)
+- Distribution: GitHub Release tarballs and manual `cargo publish` with a crate-scoped, expiring token. (Homebrew is recorded separately when phase 4 starts.) (crates.io publishing superseded by [0002](0002-trusted-publishing-and-release-skill.md))
 
 ## Alternatives considered
 

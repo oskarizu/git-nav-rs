@@ -10,7 +10,7 @@ repository = "https://github.com/oskarizu/git-nav-rs"
 homepage = "https://github.com/oskarizu/git-nav-rs"
 documentation = "https://docs.rs/git-nav"
 readme = "README.md"
-exclude = ["docs/", ".github/", "CLAUDE.md", "tests/"]
+exclude = ["docs/", ".github/", "CLAUDE.md", "tests/", ".claude/"]
 keywords = ["git", "cli", "tui", "navigation", "productivity"]
 categories = ["command-line-utilities"]
 

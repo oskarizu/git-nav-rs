@@ -45,12 +45,12 @@ Keep a Changelog format. Put user-visible changes under `[Unreleased]`.
 
 ## Release runbook
 
-1. Bump the version.
-2. Update CHANGELOG.
-3. Hardener review.
-4. User's explicit approval of the action list.
-5. Tag `vX.Y.Z`; the release workflow builds the tarballs and checksums. The workflow also attests build provenance for the tarballs; verify a download with `gh attestation verify <tarball> --repo oskarizu/git-nav-rs`.
-6. `cargo publish --locked`. First check that the crates.io token is crate-scoped, has the `publish-update` scope and hasn't expired.
+Releases run through `/release` (`.claude/skills/release/SKILL.md`, ADR 0002).
+
+- The hardener reviews every release and the user gives two explicit yeses (action list A, then the `crates-io` approval).
+- Tag push, then an attested immutable GitHub release, then the `crates-io` environment gate, then the `publish-crate` job via crates.io Trusted Publishing.
+- No local tokens exist; local `cargo publish` is not used.
+- Verify a download with `gh attestation verify <tarball> --repo oskarizu/git-nav-rs`.
 
 ## Decisions
 
