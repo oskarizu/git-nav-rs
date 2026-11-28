@@ -15,6 +15,7 @@ pub mod scanner;
 pub mod shell;
 pub mod ui;
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -149,7 +150,7 @@ fn prompt_number(infos: &[git::GroupInfo]) -> Option<PathBuf> {
     if choice.is_empty() {
         return None;
     }
-    let rows = ui::rows::visible_rows(infos, "");
+    let rows = ui::rows::visible_rows(infos, "", &BTreeSet::new());
     match choice.parse::<usize>() {
         Ok(n) if (1..=rows.len()).contains(&n) => Some(rows[n - 1].path(infos).to_path_buf()),
         _ => {

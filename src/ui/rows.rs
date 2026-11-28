@@ -8,7 +8,12 @@
 //! Filter semantics (tree-aware): a matching header shows all its children; a
 //! non-matching header with matching children is shown as dimmed context
 //! together with only those children; a single matches on its own fields.
+//!
+//! Folding: a group in the `collapsed` set shows only its header (`(+N)`).
+//! An active filter ignores the set, so matches are never hidden; the fold
+//! applies again once the filter is cleared.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::git::{GroupInfo, RepoInfo};
@@ -141,12 +146,18 @@ pub fn matching_count(rows: &[VisibleRow]) -> usize {
 /// Rows to display for `filter`, in display order. An empty filter keeps every
 /// row. A matching header keeps all its children; otherwise only matching
 /// children are kept, under a dimmed context header. `last` is relative to the
-/// visible children.
+/// visible children. Groups (by index) in `collapsed` show only their header,
+/// but only while `filter` is empty.
 #[must_use]
-pub fn visible_rows(groups: &[GroupInfo], filter: &str) -> Vec<VisibleRow> {
+pub fn visible_rows(
+    groups: &[GroupInfo],
+    filter: &str,
+    collapsed: &BTreeSet<usize>,
+) -> Vec<VisibleRow> {
     let mut rows = Vec::new();
     for (group, g) in groups.iter().enumerate() {
         let has_children = !g.worktrees.is_empty();
+        let is_collapsed = has_children && filter.is_empty() && collapsed.contains(&group);
         let header_matches = matches_header(filter, &g.main);
         let shown: Vec<usize> = (0..g.worktrees.len())
             .filter(|&c| header_matches || matches_child(filter, &g.worktrees[c]))
@@ -160,13 +171,16 @@ pub fn visible_rows(groups: &[GroupInfo], filter: &str) -> Vec<VisibleRow> {
             kind: if has_children {
                 RowKind::Header {
                     has_children,
-                    collapsed: false,
+                    collapsed: is_collapsed,
                 }
             } else {
                 RowKind::Single
             },
             dimmed: !header_matches,
         });
+        if is_collapsed {
+            continue;
+        }
         for (n, &c) in shown.iter().enumerate() {
             rows.push(VisibleRow {
                 group,
@@ -238,7 +252,10 @@ mod tests {
     #[test]
     fn empty_filter_returns_all() {
         let groups = singles(vec![ri("a", "o", "main", "-"), ri("b", "o", "main", "-")]);
-        assert_eq!(idxs(&visible_rows(&groups, "")), vec![0, 1]);
+        assert_eq!(
+            idxs(&visible_rows(&groups, "", &BTreeSet::new())),
+            vec![0, 1]
+        );
     }
 
     #[test]
@@ -248,7 +265,7 @@ mod tests {
             ri("a", "o", "main", "-"),
             ri("b", "o", "main", "-"),
         ]);
-        let rows = visible_rows(&groups, "");
+        let rows = visible_rows(&groups, "", &BTreeSet::new());
         assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|r| r.kind == RowKind::Single));
         let names: Vec<&str> = rows.iter().map(|r| r.info(&groups).name.as_str()).collect();
@@ -262,9 +279,18 @@ mod tests {
             ri("billing-svc", "acme", "feat/x", "-"),
             ri("website", "personal", "main", "-"),
         ]);
-        assert_eq!(idxs(&visible_rows(&groups, "bill")), vec![1]);
-        assert_eq!(idxs(&visible_rows(&groups, "person")), vec![2]);
-        assert_eq!(idxs(&visible_rows(&groups, "feat")), vec![1]);
+        assert_eq!(
+            idxs(&visible_rows(&groups, "bill", &BTreeSet::new())),
+            vec![1]
+        );
+        assert_eq!(
+            idxs(&visible_rows(&groups, "person", &BTreeSet::new())),
+            vec![2]
+        );
+        assert_eq!(
+            idxs(&visible_rows(&groups, "feat", &BTreeSet::new())),
+            vec![1]
+        );
     }
 
     #[test]
@@ -273,8 +299,14 @@ mod tests {
             ri("api-gateway", "acme", "main", "Oscar García"),
             ri("billing-svc", "acme", "feat/x", "Ada Lovelace"),
         ]);
-        assert_eq!(idxs(&visible_rows(&groups, "oscar")), vec![0]);
-        assert_eq!(idxs(&visible_rows(&groups, "ada")), vec![1]);
+        assert_eq!(
+            idxs(&visible_rows(&groups, "oscar", &BTreeSet::new())),
+            vec![0]
+        );
+        assert_eq!(
+            idxs(&visible_rows(&groups, "ada", &BTreeSet::new())),
+            vec![1]
+        );
     }
 
     #[test]
@@ -284,7 +316,7 @@ mod tests {
             ri("billing-svc", "acme", "feat/x", "-"),
             ri("website", "personal", "main", "-"),
         ]);
-        let rows = visible_rows(&groups, "web");
+        let rows = visible_rows(&groups, "web", &BTreeSet::new());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].info(&groups).name, "website");
     }
@@ -292,7 +324,7 @@ mod tests {
     #[test]
     fn group_rows_are_header_then_children() {
         let groups = tree();
-        let rows = visible_rows(&groups, "");
+        let rows = visible_rows(&groups, "", &BTreeSet::new());
         let kinds: Vec<RowKind> = rows.iter().map(|r| r.kind).collect();
         assert_eq!(
             kinds,
@@ -313,7 +345,7 @@ mod tests {
     #[test]
     fn paths_map_header_to_main_and_child_to_worktree() {
         let groups = tree();
-        let rows = visible_rows(&groups, "");
+        let rows = visible_rows(&groups, "", &BTreeSet::new());
         assert_eq!(rows[1].path(&groups), PathBuf::from("/tmp/api"));
         assert_eq!(rows[2].path(&groups), PathBuf::from("/wt/api-a"));
         assert_eq!(rows[3].path(&groups), PathBuf::from("/wt/api"));
@@ -328,7 +360,7 @@ mod tests {
             main_role: CheckoutRole::Bare,
             worktrees: vec![wt("main", "main")],
         }];
-        let rows = visible_rows(&groups, "");
+        let rows = visible_rows(&groups, "", &BTreeSet::new());
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].path(&groups), PathBuf::from("/tmp/repo.git"));
         assert_eq!(rows[1].path(&groups), PathBuf::from("/wt/main"));
@@ -337,7 +369,7 @@ mod tests {
     #[test]
     fn labels_use_dir_name_or_branch_fallback() {
         let groups = tree();
-        let rows = visible_rows(&groups, "");
+        let rows = visible_rows(&groups, "", &BTreeSet::new());
         assert_eq!(rows[0].label(&groups), "alone");
         assert_eq!(rows[1].label(&groups), "api");
         assert_eq!(rows[2].label(&groups), "\u{251c}\u{2500} api-a");
@@ -363,7 +395,7 @@ mod tests {
     #[test]
     fn child_filter_marks_last_among_visible() {
         let groups = tree();
-        let rows = visible_rows(&groups, "feat/a");
+        let rows = visible_rows(&groups, "feat/a", &BTreeSet::new());
         // Dimmed context header, then the one matching child.
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].kind, RowKind::Child { last: true });
@@ -385,7 +417,7 @@ mod tests {
     #[test]
     fn header_match_shows_all_children() {
         let groups = two_wt_group();
-        let rows = visible_rows(&groups, "api");
+        let rows = visible_rows(&groups, "api", &BTreeSet::new());
         assert_eq!(rows.len(), 4);
         assert!(rows.iter().all(|r| !r.dimmed));
         assert_eq!(matching_count(&rows), 4);
@@ -395,7 +427,7 @@ mod tests {
     fn org_match_shows_all_children() {
         // wt() children carry org "o"; the header's org is "acme".
         let groups = two_wt_group();
-        let rows = visible_rows(&groups, "acme");
+        let rows = visible_rows(&groups, "acme", &BTreeSet::new());
         assert_eq!(rows.len(), 4);
         assert!(!rows[0].dimmed);
         // The same text does not match children on their own (org is shared).
@@ -405,13 +437,13 @@ mod tests {
         g[0].main.branch = "x".into();
         g[0].main.author = "x".into();
         g[0].worktrees[0].org = "acme".into();
-        assert!(visible_rows(&g, "acme").is_empty());
+        assert!(visible_rows(&g, "acme", &BTreeSet::new()).is_empty());
     }
 
     #[test]
     fn child_match_shows_dimmed_header_and_only_matching_children() {
         let groups = two_wt_group();
-        let rows = visible_rows(&groups, "feat/b");
+        let rows = visible_rows(&groups, "feat/b", &BTreeSet::new());
         assert_eq!(rows.len(), 2);
         assert!(rows[0].dimmed);
         assert_eq!(rows[0].child, None);
@@ -435,7 +467,7 @@ mod tests {
             w.name = "w".into();
             w.author = "q".into();
         }
-        let rows = visible_rows(&g, "hit");
+        let rows = visible_rows(&g, "hit", &BTreeSet::new());
         let kinds: Vec<RowKind> = rows.iter().map(|r| r.kind).collect();
         assert_eq!(rows.len(), 3);
         assert_eq!(kinds[1], RowKind::Child { last: false });
@@ -445,12 +477,12 @@ mod tests {
 
     #[test]
     fn no_match_returns_no_rows() {
-        assert!(visible_rows(&tree(), "qqqq").is_empty());
+        assert!(visible_rows(&tree(), "qqqq", &BTreeSet::new()).is_empty());
     }
 
     #[test]
     fn single_matches_like_before_and_is_never_dimmed() {
-        let rows = visible_rows(&tree(), "alone");
+        let rows = visible_rows(&tree(), "alone", &BTreeSet::new());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].kind, RowKind::Single);
         assert!(!rows[0].dimmed);

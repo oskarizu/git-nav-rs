@@ -3,6 +3,7 @@
 //! inline viewport on stderr, so the shell's scrollback context stays put
 //! and stdout stays clean for the caller shell function.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
 
@@ -19,7 +20,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::git::{GroupInfo, RepoInfo};
 use crate::ui::render::sanitize;
-use crate::ui::rows::{VisibleRow, matching_count, total_rows, visible_rows};
+use crate::ui::rows::{RowKind, VisibleRow, matching_count, total_rows, visible_rows};
 
 /// Chrome rows around the table (filter line + table header line + hint).
 const CHROME_ROWS: u16 = 4;
@@ -122,7 +123,7 @@ pub fn select(groups: &[GroupInfo]) -> crate::Result<Option<PathBuf>> {
     let _guard = TerminalGuard::enter()?;
 
     let (_, term_h) = terminal::size().unwrap_or((80, 24));
-    let height = picker_height(term_h, visible_rows(groups, "").len());
+    let height = picker_height(term_h, visible_rows(groups, "", &BTreeSet::new()).len());
 
     let backend = CrosstermBackend::new(io::stderr());
     let mut terminal = Terminal::with_options(
@@ -164,6 +165,10 @@ struct App<'a> {
     groups: &'a [GroupInfo],
     filter: String,
     table_state: TableState,
+    /// Groups (by index) folded to their header. Session-only. An active
+    /// filter ignores it (see `visible_rows`); it applies again once the
+    /// filter is empty.
+    collapsed: BTreeSet<usize>,
     /// Rows that match `filter`, in display order.
     filtered: Vec<VisibleRow>,
 }
@@ -183,6 +188,7 @@ impl<'a> App<'a> {
         let mut app = Self {
             groups,
             filter: String::new(),
+            collapsed: BTreeSet::new(),
             table_state,
             filtered: Vec::new(),
         };
@@ -192,8 +198,73 @@ impl<'a> App<'a> {
 
     /// Recompute the filtered list and keep the selection in range.
     fn refilter(&mut self) {
-        self.filtered = visible_rows(self.groups, &self.filter);
+        self.filtered = visible_rows(self.groups, &self.filter, &self.collapsed);
         clamp_selection(&mut self.table_state, self.filtered.len());
+    }
+
+    /// Index of the first row that matches itself (not a dimmed context
+    /// header), else the first row, else nothing.
+    fn first_match(&self) -> Option<usize> {
+        self.filtered
+            .iter()
+            .position(|r| !r.dimmed)
+            .or(if self.filtered.is_empty() {
+                None
+            } else {
+                Some(0)
+            })
+    }
+
+    /// Select the header (or single) row of `group`, if visible.
+    fn select_header(&mut self, group: usize) {
+        if let Some(i) = self
+            .filtered
+            .iter()
+            .position(|r| r.group == group && r.child.is_none())
+        {
+            self.table_state.select(Some(i));
+        }
+    }
+
+    /// Left: on a child go to its header; on an expanded header fold it.
+    /// A folded header or a single is a no-op.
+    fn fold_left(&mut self) {
+        let Some(row) = self
+            .table_state
+            .selected()
+            .and_then(|i| self.filtered.get(i))
+        else {
+            return;
+        };
+        let group = row.group;
+        if row.child.is_some() {
+            self.select_header(group);
+        } else if matches!(row.kind, RowKind::Header { .. }) && self.collapsed.insert(group) {
+            self.refilter();
+            self.select_header(group);
+        }
+    }
+
+    /// Right: on a folded header unfold it; on an expanded header go to its
+    /// first child. Otherwise a no-op.
+    fn fold_right(&mut self) {
+        let Some((i, row)) = self
+            .table_state
+            .selected()
+            .and_then(|i| self.filtered.get(i).map(|r| (i, r)))
+        else {
+            return;
+        };
+        let group = row.group;
+        if row.child.is_some() || !matches!(row.kind, RowKind::Header { .. }) {
+            return;
+        }
+        if self.collapsed.remove(&group) {
+            self.refilter();
+            self.select_header(group);
+        } else if self.filtered.get(i + 1).is_some_and(|n| n.group == group) {
+            self.table_state.select(Some(i + 1));
+        }
     }
 }
 
@@ -209,17 +280,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         app.refilter();
         // Typing moves to the first row that matches itself, never to a
         // dimmed context header, so Enter lands on what was typed for.
-        app.table_state
-            .select(
-                app.filtered
-                    .iter()
-                    .position(|r| !r.dimmed)
-                    .or(if app.filtered.is_empty() {
-                        None
-                    } else {
-                        Some(0)
-                    }),
-            );
+        app.table_state.select(app.first_match());
         return Action::None;
     }
 
@@ -261,8 +322,43 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 .select(if len == 0 { None } else { Some(len - 1) });
             Action::None
         }
+        KeyCode::Left => {
+            app.fold_left();
+            Action::None
+        }
+        KeyCode::Right => {
+            app.fold_right();
+            Action::None
+        }
         KeyCode::Backspace => {
-            app.filter.pop();
+            if app.filter.pop().is_some() {
+                // Same as typing: land on the first real match. When the
+                // filter becomes empty, keep the current item if it is still
+                // shown (its header if a fold now hides it), else row 0.
+                let cur = app
+                    .table_state
+                    .selected()
+                    .and_then(|i| app.filtered.get(i))
+                    .map(|r| (r.group, r.child));
+                app.refilter();
+                if app.filter.is_empty() {
+                    let pos = cur.and_then(|(g, c)| {
+                        let at = |want: Option<usize>| {
+                            app.filtered
+                                .iter()
+                                .position(|r| r.group == g && r.child == want)
+                        };
+                        at(c).or_else(|| at(None))
+                    });
+                    app.table_state.select(pos.or(if app.filtered.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    }));
+                } else {
+                    app.table_state.select(app.first_match());
+                }
+            }
             Action::None
         }
         _ => Action::None,
@@ -397,7 +493,7 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     );
     f.render_stateful_widget(table, chunks[1], &mut app.table_state);
 
-    let hint = Paragraph::new(Line::from(vec![
+    let mut hint_spans = vec![
         Span::raw(" "),
         Span::styled("↑↓", Style::default().fg(Color::Cyan)),
         Span::raw(" move   "),
@@ -407,8 +503,18 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         Span::raw(" cd   "),
         Span::styled("esc", Style::default().fg(Color::Cyan)),
         Span::raw(" quit"),
-    ]))
-    .block(
+    ];
+    // Only trees have anything to fold; flat lists keep the short hint.
+    if app.groups.iter().any(|g| !g.worktrees.is_empty()) {
+        hint_spans.splice(
+            3..3,
+            [
+                Span::styled("←→", Style::default().fg(Color::Cyan)),
+                Span::raw(" fold   "),
+            ],
+        );
+    }
+    let hint = Paragraph::new(Line::from(hint_spans)).block(
         Block::default()
             .borders(Borders::TOP)
             .border_style(Style::default().fg(Color::DarkGray)),
@@ -910,7 +1016,7 @@ mod tests {
             "  └─ api-fix        acme        fix/y        Ada           abc1234  clean",
             "",
             "────────────────────────────────────────────────────────────────────────────────",
-            " ↑↓ move   type filter   enter cd   esc quit",
+            " ↑↓ move   ←→ fold   type filter   enter cd   esc quit",
         ]
         .join("\n");
         assert_eq!(got, want, "actual:\n{got}");
@@ -928,7 +1034,7 @@ mod tests {
             "  └─ hotfix         acme        hotfix/1     Ada           abc1234  clean",
             "",
             "────────────────────────────────────────────────────────────────────────────────",
-            " ↑↓ move   type filter   enter cd   esc quit",
+            " ↑↓ move   ←→ fold   type filter   enter cd   esc quit",
         ]
         .join("\n");
         assert_eq!(got, want, "actual:\n{got}");
@@ -947,7 +1053,7 @@ mod tests {
             "  └─ api-fix        acme        fix/y        Ada           abc1234  clean",
             "  zeta              acme        dev          Cy            abc1234  clean",
             "────────────────────────────────────────────────────────────────────────────────",
-            " ↑↓ move   type filter   enter cd   esc quit",
+            " ↑↓ move   ←→ fold   type filter   enter cd   esc quit",
         ]
         .join("\n");
         assert_eq!(got, want, "actual:\n{got}");
@@ -966,7 +1072,7 @@ mod tests {
             "  └─ api-fix                   acme              fix/y                  Ada                 abc1234  clean",
             "  zeta                         acme              dev                    Cy                  abc1234  clean",
             "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
-            " ↑↓ move   type filter   enter cd   esc quit",
+            " ↑↓ move   ←→ fold   type filter   enter cd   esc quit",
         ]
         .join("\n");
         assert_eq!(got, want, "actual:\n{got}");
@@ -984,7 +1090,7 @@ mod tests {
             "  └─ plain          acme        fix/y        Ada           abc1234  clean",
             "",
             "────────────────────────────────────────────────────────────────────────────────",
-            " ↑↓ move   type filter   enter cd   esc quit",
+            " ↑↓ move   ←→ fold   type filter   enter cd   esc quit",
         ]
         .join("\n");
         assert_eq!(got, want, "actual:\n{got}");
@@ -1099,5 +1205,181 @@ mod tests {
         assert!(dim_at(20, 3));
         assert!(!dim_at(4, 4));
         assert!(!dim_at(20, 4));
+    }
+
+    fn first_group_row(app: &App) -> usize {
+        app.filtered
+            .iter()
+            .position(|r| r.group == 1 && r.child.is_none())
+            .unwrap()
+    }
+
+    #[test]
+    fn left_collapses_header_and_hides_children() {
+        let groups = mixed();
+        let mut app = App::new(&groups);
+        handle_key(&mut app, key(KeyCode::Down));
+        assert_eq!(app.filtered.len(), 5);
+        handle_key(&mut app, key(KeyCode::Left));
+        assert_eq!(app.filtered.len(), 3);
+        let h = &app.filtered[sel(&app).unwrap()];
+        assert_eq!(h.label(&groups), "api (+2)");
+        assert_eq!(sel(&app), Some(first_group_row(&app)));
+        // Left again on a collapsed header is a no-op.
+        handle_key(&mut app, key(KeyCode::Left));
+        assert_eq!(app.filtered.len(), 3);
+        assert_eq!(sel(&app), Some(1));
+    }
+
+    #[test]
+    fn right_expands_collapsed_header_and_keeps_selection() {
+        let groups = mixed();
+        let mut app = App::new(&groups);
+        handle_key(&mut app, key(KeyCode::Down));
+        handle_key(&mut app, key(KeyCode::Left));
+        handle_key(&mut app, key(KeyCode::Right));
+        assert_eq!(app.filtered.len(), 5);
+        assert_eq!(sel(&app), Some(1));
+        assert!(app.filtered[1].child.is_none());
+    }
+
+    #[test]
+    fn right_on_expanded_header_moves_to_first_child() {
+        let groups = mixed();
+        let mut app = App::new(&groups);
+        handle_key(&mut app, key(KeyCode::Down));
+        handle_key(&mut app, key(KeyCode::Right));
+        assert_eq!(sel(&app), Some(2));
+        assert_eq!(app.filtered[2].child, Some(0));
+        // Right on a child is a no-op.
+        handle_key(&mut app, key(KeyCode::Right));
+        assert_eq!(sel(&app), Some(2));
+    }
+
+    #[test]
+    fn left_on_child_moves_to_header_then_collapses() {
+        let groups = mixed();
+        let mut app = App::new(&groups);
+        handle_key(&mut app, key(KeyCode::End));
+        handle_key(&mut app, key(KeyCode::Up));
+        assert_eq!(app.filtered[sel(&app).unwrap()].child, Some(1));
+        handle_key(&mut app, key(KeyCode::Left));
+        assert_eq!(sel(&app), Some(1));
+        assert_eq!(app.filtered.len(), 5);
+        handle_key(&mut app, key(KeyCode::Left));
+        assert_eq!(app.filtered.len(), 3);
+        assert_eq!(sel(&app), Some(1));
+    }
+
+    #[test]
+    fn left_right_on_single_are_noops() {
+        let groups = mixed();
+        let mut app = App::new(&groups);
+        for code in [KeyCode::Left, KeyCode::Right] {
+            handle_key(&mut app, key(code));
+            assert_eq!(sel(&app), Some(0));
+            assert_eq!(app.filtered.len(), 5);
+            assert!(app.collapsed.is_empty());
+        }
+    }
+
+    #[test]
+    fn left_right_do_not_touch_filter() {
+        let groups = mixed();
+        let mut app = App::new(&groups);
+        type_str(&mut app, "al");
+        handle_key(&mut app, key(KeyCode::Left));
+        handle_key(&mut app, key(KeyCode::Right));
+        assert_eq!(app.filter, "al");
+    }
+
+    #[test]
+    fn active_filter_ignores_collapse_and_clearing_restores_it() {
+        let groups = mixed();
+        let mut app = App::new(&groups);
+        handle_key(&mut app, key(KeyCode::Down));
+        handle_key(&mut app, key(KeyCode::Left));
+        assert_eq!(app.filtered.len(), 3);
+        type_str(&mut app, "feat/x");
+        assert_eq!(app.filtered.len(), 2);
+        assert_eq!(app.filtered[1].child, Some(0));
+        // Fold keys still work while filtering, taking effect after clearing.
+        handle_key(&mut app, key(KeyCode::Up));
+        assert!(app.filtered[sel(&app).unwrap()].child.is_none());
+        handle_key(&mut app, key(KeyCode::Right));
+        assert!(app.collapsed.is_empty());
+        handle_key(&mut app, key(KeyCode::Left));
+        assert!(app.collapsed.contains(&1));
+        for _ in 0.."feat/x".len() {
+            handle_key(&mut app, key(KeyCode::Backspace));
+        }
+        assert_eq!(app.filtered.len(), 3);
+    }
+
+    #[test]
+    fn backspace_reselects_first_match() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        type_str(&mut app, "bill");
+        handle_key(&mut app, key(KeyCode::Backspace));
+        // "bil" matches only billing-svc; selection is its row.
+        assert_eq!(sel(&app), Some(0));
+        let groups = mixed();
+        let mut app = App::new(&groups);
+        type_str(&mut app, "feat/x");
+        handle_key(&mut app, key(KeyCode::Backspace));
+        // "feat/" still shows dimmed header api first; select the child.
+        assert!(app.filtered[0].dimmed || app.filtered[0].group == 0);
+        let r = &app.filtered[sel(&app).unwrap()];
+        assert!(!r.dimmed);
+    }
+
+    #[test]
+    fn backspace_to_empty_keeps_same_item() {
+        let groups = mixed();
+        let mut app = App::new(&groups);
+        type_str(&mut app, "fix/y");
+        for _ in 0..4 {
+            handle_key(&mut app, key(KeyCode::Backspace));
+        }
+        assert_eq!(app.filter, "f");
+        let r = &app.filtered[sel(&app).unwrap()];
+        let want = (r.group, r.child);
+        assert!(want.1.is_some());
+        handle_key(&mut app, key(KeyCode::Backspace));
+        assert_eq!(app.filter, "");
+        let r = &app.filtered[sel(&app).unwrap()];
+        assert_eq!((r.group, r.child), want);
+    }
+
+    #[test]
+    fn render_collapsed_group() {
+        let groups = mixed();
+        let mut app = App::new(&groups);
+        handle_key(&mut app, key(KeyCode::Down));
+        handle_key(&mut app, key(KeyCode::Left));
+        let got = render(&mut app, 80, 9).join("\n");
+        let want = [
+            " filter: ▏  3/5",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "  REPO              ORG         BRANCH       AUTHOR        SHA      STATUS",
+            "  alpha             acme        main         Bob           abc1234  clean",
+            "▶ api (+2)          acme        main         Ada           abc1234  clean",
+            "  zeta              acme        dev          Cy            abc1234  clean",
+            "",
+            "────────────────────────────────────────────────────────────────────────────────",
+            " ↑↓ move   ←→ fold   type filter   enter cd   esc quit",
+        ]
+        .join("\n");
+        assert_eq!(got, want, "actual:\n{got}");
+    }
+
+    #[test]
+    fn flat_footer_has_no_fold_hint() {
+        let infos = fixed();
+        let mut app = App::new(&infos);
+        assert!(!render(&mut app, 80, 12).last().unwrap().contains("fold"));
+        assert_eq!(render(&mut app, 80, 12), EXPECTED_80X12);
+        assert_eq!(render(&mut app, 120, 20), EXPECTED_120X20);
     }
 }

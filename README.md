@@ -111,6 +111,7 @@ max_depth = 5
 | `↑` / `↓`              | move selection            |
 | `PgUp` / `PgDn`        | jump 10 rows              |
 | `Home` / `End`         | jump to first / last      |
+| `←` / `→`              | fold / unfold a worktree group |
 | any printable char     | narrow the fuzzy filter   |
 | `Backspace`            | shrink the filter         |
 | `Enter`                | pick and `cd`             |
@@ -119,6 +120,24 @@ max_depth = 5
 The filter is a case-insensitive subsequence match across REPO, ORG,
 BRANCH, and AUTHOR — typing `bsv` matches `billing-svc`, typing your
 own name narrows to repos you touched last.
+
+## Worktrees
+
+A repository with linked worktrees is drawn as a tree: the main checkout is
+the header row and each linked worktree is a child under it (`├─`, `└─`).
+Repositories without worktrees stay plain rows. A bare repository's header
+shows `(bare)` as its branch; Enter on it goes to the bare directory, and
+Enter on a child goes to that worktree.
+
+- **Filter:** a header that matches shows all its children. A header that
+  does not match but has matching children stays as a dimmed context row with
+  only those children. Typing and Backspace select the first real match.
+- **Folding:** groups start expanded. `←` on an expanded header folds it to
+  `name (+N)`; on a child it jumps to the header (press `←` again to fold).
+  `→` unfolds a folded header, or on an expanded header moves to its first
+  child. Folds last for the session only.
+- While a filter is active, folds are ignored so no match is hidden; they
+  apply again when the filter is cleared.
 
 ## Performance
 

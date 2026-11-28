@@ -1,6 +1,7 @@
 //! Plain-text table + ANSI helpers used as a non-TTY fallback.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 use unicode_width::UnicodeWidthStr;
@@ -51,7 +52,7 @@ pub fn sanitize(s: &str) -> Cow<'_, str> {
 /// emitted only when `color` is set. The tree prefix is not drawn here (F7).
 pub fn print_table(groups: &[GroupInfo], out: &mut impl Write, color: bool) -> io::Result<()> {
     let headers = ["#", "REPO", "ORG", "BRANCH", "AUTHOR", "SHA", "STATUS"];
-    let rows: Vec<[String; 7]> = visible_rows(groups, "")
+    let rows: Vec<[String; 7]> = visible_rows(groups, "", &BTreeSet::new())
         .iter()
         .enumerate()
         .map(|(i, row)| {

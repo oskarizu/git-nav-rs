@@ -3,6 +3,7 @@ use git_nav::git::{GroupInfo, RepoInfo};
 use git_nav::model::CheckoutRole;
 use git_nav::ui::render::print_table;
 use git_nav::ui::rows::{ELBOW, RowKind, TEE, visible_rows};
+use std::collections::BTreeSet;
 
 fn ri(name: &str, path: &str, branch: &str) -> RepoInfo {
     RepoInfo {
@@ -51,7 +52,7 @@ fn mixed() -> Vec<GroupInfo> {
 #[test]
 fn prefixes_labels_and_paths_for_every_row_kind() {
     let g = mixed();
-    let rows = visible_rows(&g, "");
+    let rows = visible_rows(&g, "", &BTreeSet::new());
     let got: Vec<(String, String)> = rows
         .iter()
         .map(|r| (r.label(&g), r.path(&g).display().to_string()))
@@ -101,7 +102,7 @@ fn fallback_numbering_matches_row_order_and_has_no_prefix() {
         .skip(2)
         .map(|l| l.split_whitespace().next().unwrap())
         .collect();
-    let want: Vec<String> = (1..=visible_rows(&g, "").len())
+    let want: Vec<String> = (1..=visible_rows(&g, "", &BTreeSet::new()).len())
         .map(|n| n.to_string())
         .collect();
     assert_eq!(nums, want);
@@ -124,7 +125,7 @@ fn fallback_sanitises_child_labels() {
 #[test]
 fn filter_marks_last_visible_child_with_elbow() {
     let g = mixed();
-    let rows = visible_rows(&g, "feat");
+    let rows = visible_rows(&g, "feat", &BTreeSet::new());
     // Dimmed context header, then feat/x and feat/empty.
     assert_eq!(rows.len(), 3);
     assert!(rows[0].dimmed);
