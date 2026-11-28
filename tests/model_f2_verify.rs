@@ -528,7 +528,26 @@ fn attacker_controlled_victim_with_backlink_is_accepted_by_design() {
     .unwrap();
     let g = build_groups(find_repos(&root, 5), None);
     let listed: Vec<_> = flatten(&g).iter().map(|p| canon(p)).collect();
-    assert!(listed.contains(&canon(&victim)), "{g:?}");
+    // This hand-forged worktree has no index or refs of its own, so whether
+    // git itself reports it as a live worktree varies between git builds and
+    // runs (seen on the macOS CI runner). gnav may only drop it when git does
+    // not vouch for it either: if git lists it as a non-prunable worktree, it
+    // must appear.
+    let porcelain = git_output(&evil, &["worktree", "list", "--porcelain"]);
+    let victim_s = canon(&victim).display().to_string();
+    let git_vouches = porcelain.split("\n\n").any(|block| {
+        block.lines().any(|l| {
+            l.strip_prefix("worktree ")
+                .is_some_and(|p| canon(Path::new(p)).display().to_string() == victim_s)
+        }) && !block.lines().any(|l| l.starts_with("prunable"))
+    });
+    if git_vouches {
+        assert!(listed.contains(&canon(&victim)), "{g:?}\n{porcelain}");
+    } else {
+        eprintln!(
+            "git does not report the forged worktree as live; nothing to check:\n{porcelain}"
+        );
+    }
 }
 
 #[test]
