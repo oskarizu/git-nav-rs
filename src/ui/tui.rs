@@ -19,7 +19,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::git::{GroupInfo, RepoInfo};
 use crate::ui::render::sanitize;
-use crate::ui::rows::{VisibleRow, total_rows, visible_rows};
+use crate::ui::rows::{VisibleRow, matching_count, total_rows, visible_rows};
 
 /// Chrome rows around the table (filter line + table header line + hint).
 const CHROME_ROWS: u16 = 4;
@@ -207,6 +207,19 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
     if let Some(c) = filter_char(code, modifiers) {
         app.filter.push(c);
         app.refilter();
+        // Typing moves to the first row that matches itself, never to a
+        // dimmed context header, so Enter lands on what was typed for.
+        app.table_state
+            .select(
+                app.filtered
+                    .iter()
+                    .position(|r| !r.dimmed)
+                    .or(if app.filtered.is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    }),
+            );
         return Action::None;
     }
 
@@ -323,7 +336,11 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
         ])
         .split(f.area());
 
-    let counter = format!("{}/{}", app.filtered.len(), total_rows(app.groups));
+    let counter = format!(
+        "{}/{}",
+        matching_count(&app.filtered),
+        total_rows(app.groups)
+    );
     let filter_line = Paragraph::new(Line::from(vec![
         Span::styled(" filter: ", Style::default().fg(Color::DarkGray)),
         Span::styled(
@@ -402,14 +419,20 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
 fn build_row(row: &VisibleRow, groups: &[GroupInfo]) -> Row<'static> {
     let info = row.info(groups);
     let repo = Cell::from(sanitize(&row.label(groups)).into_owned());
-    Row::new(vec![
+    let built = Row::new(vec![
         repo,
         Cell::from(sanitize(&info.org).into_owned()).style(Style::default().fg(Color::Blue)),
         Cell::from(sanitize(&info.branch).into_owned()).style(Style::default().fg(Color::Magenta)),
         Cell::from(sanitize(&info.author).into_owned()).style(Style::default().fg(Color::Gray)),
         Cell::from(sanitize(&info.sha).into_owned()).style(Style::default().fg(Color::DarkGray)),
         Cell::from(status_line(info)),
-    ])
+    ]);
+    if row.dimmed {
+        // Context header: matched only through its children.
+        built.style(Style::default().add_modifier(Modifier::DIM))
+    } else {
+        built
+    }
 }
 
 fn status_line(info: &RepoInfo) -> Line<'static> {
@@ -1008,5 +1031,73 @@ mod tests {
         assert!(out.contains("br\u{fffd}anch"), "{out}");
         assert!(out.contains("au\u{fffd}thor"), "{out}");
         assert!(!out.contains('\u{202e}') && !out.contains('\u{200b}'));
+    }
+
+    fn filter_tree() -> Vec<GroupInfo> {
+        vec![
+            group(
+                ri("api", "acme", "main", "Ada"),
+                CheckoutRole::Main,
+                vec![wt("api-feat", "feat/x"), wt("api-fix", "zzuniq")],
+            ),
+            single(ri("other", "acme", "dev", "Cy")),
+        ]
+    }
+
+    #[test]
+    fn typing_child_branch_then_enter_selects_that_child() {
+        let groups = filter_tree();
+        let mut app = App::new(&groups);
+        type_str(&mut app, "zzuniq");
+        assert_eq!(app.filtered.len(), 2);
+        assert!(app.filtered[0].dimmed);
+        assert_eq!(sel(&app), Some(1));
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::Select(PathBuf::from("/wt/api-fix"))
+        );
+    }
+
+    #[test]
+    fn dimmed_header_is_selectable_and_enter_goes_to_main() {
+        let groups = filter_tree();
+        let mut app = App::new(&groups);
+        type_str(&mut app, "zzuniq");
+        handle_key(&mut app, key(KeyCode::Up));
+        assert_eq!(sel(&app), Some(0));
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::Select(PathBuf::from("/tmp/api"))
+        );
+    }
+
+    #[test]
+    fn counter_excludes_context_headers() {
+        let groups = filter_tree();
+        let mut app = App::new(&groups);
+        let top = |app: &mut App| render(app, 80, 9)[0].clone();
+        assert_eq!(top(&mut app), " filter: ▏  4/4");
+        type_str(&mut app, "zzuniq");
+        // Dimmed header + 1 matching child shown; counter says 1.
+        assert_eq!(top(&mut app), " filter: zzuniq▏  1/4");
+    }
+
+    #[test]
+    fn render_dimmed_context_header_has_dim_modifier() {
+        let groups = filter_tree();
+        let mut app = App::new(&groups);
+        type_str(&mut app, "zzuniq");
+        let mut terminal = Terminal::new(TestBackend::new(80, 9)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        // Row 3 is the dimmed header "api", row 4 the matching child.
+        let header_line: String = (0..80).map(|x| buf[(x, 3)].symbol()).collect();
+        assert!(header_line.contains("api"), "{header_line}");
+        let dim_at = |x: u16, y: u16| buf[(x, y)].modifier.contains(Modifier::DIM);
+        // REPO cell (past the highlight symbol) and the ORG cell.
+        assert!(dim_at(2, 3));
+        assert!(dim_at(20, 3));
+        assert!(!dim_at(4, 4));
+        assert!(!dim_at(20, 4));
     }
 }

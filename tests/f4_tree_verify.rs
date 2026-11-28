@@ -125,7 +125,9 @@ fn fallback_sanitises_child_labels() {
 fn filter_marks_last_visible_child_with_elbow() {
     let g = mixed();
     let rows = visible_rows(&g, "feat");
-    assert_eq!(rows.len(), 2); // feat/x, feat/empty
-    assert_eq!(rows[0].prefix(), TEE);
-    assert_eq!(rows[1].prefix(), ELBOW);
+    // Dimmed context header, then feat/x and feat/empty.
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].dimmed);
+    assert_eq!(rows[1].prefix(), TEE);
+    assert_eq!(rows[2].prefix(), ELBOW);
 }

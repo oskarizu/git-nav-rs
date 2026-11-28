@@ -4,6 +4,10 @@
 //!
 //! Group order is the model's (header name, case-insensitive); children keep
 //! the model's order (branch, then path).
+//!
+//! Filter semantics (tree-aware): a matching header shows all its children; a
+//! non-matching header with matching children is shown as dimmed context
+//! together with only those children; a single matches on its own fields.
 
 use std::path::Path;
 
@@ -33,6 +37,9 @@ pub struct VisibleRow {
     pub group: usize,
     pub child: Option<usize>,
     pub kind: RowKind,
+    /// A header shown only as context for matching children (it did not match
+    /// the filter itself). Still selectable; Enter goes to its main checkout.
+    pub dimmed: bool,
 }
 
 impl VisibleRow {
@@ -106,7 +113,8 @@ pub fn total_rows(groups: &[GroupInfo]) -> usize {
     groups.iter().map(|g| 1 + g.worktrees.len()).sum()
 }
 
-fn matches(filter: &str, r: &RepoInfo) -> bool {
+/// Header or single: matches on name, org, branch or author.
+fn matches_header(filter: &str, r: &RepoInfo) -> bool {
     filter.is_empty()
         || fuzzy::matches(filter, &r.name)
         || fuzzy::matches(filter, &r.org)
@@ -114,31 +122,51 @@ fn matches(filter: &str, r: &RepoInfo) -> bool {
         || fuzzy::matches(filter, &r.author)
 }
 
+/// Child: matches on its own fields only (dir name, branch, author). The org
+/// is shared with the header, so an org match is a header match.
+fn matches_child(filter: &str, r: &RepoInfo) -> bool {
+    filter.is_empty()
+        || fuzzy::matches(filter, &r.name)
+        || fuzzy::matches(filter, &r.branch)
+        || fuzzy::matches(filter, &r.author)
+}
+
+/// Rows that match the filter themselves, i.e. every row except dimmed
+/// context headers. This is what the match counter shows.
+#[must_use]
+pub fn matching_count(rows: &[VisibleRow]) -> usize {
+    rows.iter().filter(|r| !r.dimmed).count()
+}
+
 /// Rows to display for `filter`, in display order. An empty filter keeps every
-/// row. Each row is filtered on its own for now, so `last` is relative to the
+/// row. A matching header keeps all its children; otherwise only matching
+/// children are kept, under a dimmed context header. `last` is relative to the
 /// visible children.
 #[must_use]
 pub fn visible_rows(groups: &[GroupInfo], filter: &str) -> Vec<VisibleRow> {
     let mut rows = Vec::new();
     for (group, g) in groups.iter().enumerate() {
         let has_children = !g.worktrees.is_empty();
-        if matches(filter, &g.main) {
-            rows.push(VisibleRow {
-                group,
-                child: None,
-                kind: if has_children {
-                    RowKind::Header {
-                        has_children,
-                        collapsed: false,
-                    }
-                } else {
-                    RowKind::Single
-                },
-            });
-        }
+        let header_matches = matches_header(filter, &g.main);
         let shown: Vec<usize> = (0..g.worktrees.len())
-            .filter(|&c| matches(filter, &g.worktrees[c]))
+            .filter(|&c| header_matches || matches_child(filter, &g.worktrees[c]))
             .collect();
+        if !header_matches && shown.is_empty() {
+            continue;
+        }
+        rows.push(VisibleRow {
+            group,
+            child: None,
+            kind: if has_children {
+                RowKind::Header {
+                    has_children,
+                    collapsed: false,
+                }
+            } else {
+                RowKind::Single
+            },
+            dimmed: !header_matches,
+        });
         for (n, &c) in shown.iter().enumerate() {
             rows.push(VisibleRow {
                 group,
@@ -146,6 +174,7 @@ pub fn visible_rows(groups: &[GroupInfo], filter: &str) -> Vec<VisibleRow> {
                 kind: RowKind::Child {
                     last: n + 1 == shown.len(),
                 },
+                dimmed: false,
             });
         }
     }
@@ -326,6 +355,7 @@ mod tests {
                 has_children: true,
                 collapsed: true,
             },
+            dimmed: false,
         };
         assert_eq!(row.label(&groups), "api (+2)");
     }
@@ -334,8 +364,95 @@ mod tests {
     fn child_filter_marks_last_among_visible() {
         let groups = tree();
         let rows = visible_rows(&groups, "feat/a");
+        // Dimmed context header, then the one matching child.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].kind, RowKind::Child { last: true });
+        assert_eq!(rows[1].child, Some(0));
+    }
+
+    fn two_wt_group() -> Vec<GroupInfo> {
+        vec![GroupInfo {
+            main: ri("api", "acme", "main", "Ada"),
+            main_role: CheckoutRole::Main,
+            worktrees: vec![
+                wt("api-a", "feat/a"),
+                wt("api-b", "feat/b"),
+                wt("api-c", "feat/c"),
+            ],
+        }]
+    }
+
+    #[test]
+    fn header_match_shows_all_children() {
+        let groups = two_wt_group();
+        let rows = visible_rows(&groups, "api");
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|r| !r.dimmed));
+        assert_eq!(matching_count(&rows), 4);
+    }
+
+    #[test]
+    fn org_match_shows_all_children() {
+        // wt() children carry org "o"; the header's org is "acme".
+        let groups = two_wt_group();
+        let rows = visible_rows(&groups, "acme");
+        assert_eq!(rows.len(), 4);
+        assert!(!rows[0].dimmed);
+        // The same text does not match children on their own (org is shared).
+        let mut g = two_wt_group();
+        g[0].main.name = "zzz".into();
+        g[0].main.org = "other".into();
+        g[0].main.branch = "x".into();
+        g[0].main.author = "x".into();
+        g[0].worktrees[0].org = "acme".into();
+        assert!(visible_rows(&g, "acme").is_empty());
+    }
+
+    #[test]
+    fn child_match_shows_dimmed_header_and_only_matching_children() {
+        let groups = two_wt_group();
+        let rows = visible_rows(&groups, "feat/b");
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].dimmed);
+        assert_eq!(rows[0].child, None);
+        assert!(matches!(rows[0].kind, RowKind::Header { .. }));
+        assert_eq!(rows[1].child, Some(1));
+        assert!(!rows[1].dimmed);
+        assert_eq!(matching_count(&rows), 1);
+    }
+
+    #[test]
+    fn last_goes_on_last_visible_child_with_partial_match() {
+        let mut g = two_wt_group();
+        g[0].main.name = "zzz".into();
+        g[0].main.org = "q".into();
+        g[0].main.branch = "q".into();
+        g[0].main.author = "q".into();
+        g[0].worktrees[0].branch = "hit1".into();
+        g[0].worktrees[1].branch = "miss".into();
+        g[0].worktrees[2].branch = "hit2".into();
+        for w in &mut g[0].worktrees {
+            w.name = "w".into();
+            w.author = "q".into();
+        }
+        let rows = visible_rows(&g, "hit");
+        let kinds: Vec<RowKind> = rows.iter().map(|r| r.kind).collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(kinds[1], RowKind::Child { last: false });
+        assert_eq!(kinds[2], RowKind::Child { last: true });
+        assert_eq!(rows[2].child, Some(2));
+    }
+
+    #[test]
+    fn no_match_returns_no_rows() {
+        assert!(visible_rows(&tree(), "qqqq").is_empty());
+    }
+
+    #[test]
+    fn single_matches_like_before_and_is_never_dimmed() {
+        let rows = visible_rows(&tree(), "alone");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].kind, RowKind::Child { last: true });
-        assert_eq!(rows[0].child, Some(0));
+        assert_eq!(rows[0].kind, RowKind::Single);
+        assert!(!rows[0].dimmed);
     }
 }
