@@ -27,3 +27,22 @@ response times as best-effort rather than a hard SLA:
 If you'd prefer email, you can also reach the maintainer at
 `oscar@oskarizu.net` — but the GitHub advisory flow is preferred because
 it keeps the paper trail in one place and lets us request a CVE.
+
+## Threat model
+
+`gnav` runs `git` in every repository under the configured root, so treat
+the root as trusted.
+
+Since 0.2.3 every `git` call is hardened: `--no-optional-locks`,
+`core.fsmonitor=false`, `core.pager=cat`, no signature verification on log,
+submodules ignored, and inherited `GIT_DIR`-style environment variables
+removed. Terminal output derived from repo data (names, branches, authors,
+paths) is sanitised.
+
+Residual risk: `.gitattributes` filter drivers (`filter.<name>.clean` or
+`process`) defined in a repo's local config can still run during
+`git status`, as with any tool that runs `git status` (shell prompts, IDEs).
+Git's `safe.directory` ownership check blocks repos owned by other users.
+
+Mitigation: avoid putting untrusted extracted repos under the root. A future
+release will add a `status = false` option to skip `git status`.

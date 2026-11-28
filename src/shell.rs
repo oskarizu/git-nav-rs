@@ -3,13 +3,21 @@
 
 use std::env;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 const MARKER_START: &str = "# >>> git-nav shell integration >>>";
 const MARKER_END: &str = "# <<< git-nav shell integration <<<";
 
 pub fn init_snippet(shell: &str) -> String {
-    let exe = current_exe();
+    let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("git-nav"));
+    init_snippet_for(shell, &exe)
+}
+
+/// Build the wrapper snippet for `shell` with `exe` as the quoted executable.
+pub fn init_snippet_for(shell: &str, exe: &Path) -> String {
+    let fish = shell == "fish";
+    let exe = quote_exe(exe, fish);
     match shell {
         "fish" => format!(
             r#"function gnav
@@ -46,10 +54,19 @@ end
     }
 }
 
-fn current_exe() -> String {
-    env::current_exe()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| "git-nav".into())
+/// Quote `exe` as a single shell word. POSIX: single quotes with `'` written
+/// as `'\''`. fish: single quotes with `\` and `'` backslash-escaped.
+///
+/// A non-UTF-8 path is converted lossily (invalid bytes become U+FFFD) rather
+/// than failing; such an install is unusual and the snippet stays valid.
+fn quote_exe(exe: &Path, fish: bool) -> String {
+    let raw = exe.to_string_lossy();
+    let body = if fish {
+        raw.replace('\\', "\\\\").replace('\'', "\\'")
+    } else {
+        raw.replace('\'', "'\\''")
+    };
+    format!("'{body}'")
 }
 
 /// Idempotently append (or refresh) the wrapper function in the user's rc
@@ -71,13 +88,121 @@ pub fn install(shell_override: Option<&str>) -> crate::Result<PathBuf> {
     let snippet = init_snippet(&shell);
     let block = format!("{MARKER_START}\n{snippet}{MARKER_END}");
 
-    let existing = fs::read_to_string(&rc).unwrap_or_default();
-    let updated = replace_or_append(&existing, &block);
-    if let Some(parent) = rc.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&rc, updated)?;
+    install_into(&rc, &block)?;
     Ok(rc)
+}
+
+fn with_path(path: &Path, what: &str, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{what} {}: {e}", path.display()))
+}
+
+fn sibling(target: &Path, suffix: &str) -> PathBuf {
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    target.with_file_name(name)
+}
+
+/// Install `block` into `rc` without ever losing existing content.
+///
+/// Only a missing file counts as empty; any other read error aborts before
+/// anything is written. Symlinks are followed so the link itself survives,
+/// the previous content is saved to `<rc>.git-nav.bak`, and the new content
+/// replaces the file through an atomic rename.
+fn install_into(rc: &Path, block: &str) -> io::Result<()> {
+    let target = match fs::symlink_metadata(rc) {
+        Ok(m) if m.file_type().is_symlink() => {
+            fs::canonicalize(rc).map_err(|e| with_path(rc, "cannot resolve symlink", e))?
+        }
+        Ok(_) => rc.to_path_buf(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => rc.to_path_buf(),
+        Err(e) => return Err(with_path(rc, "cannot stat", e)),
+    };
+
+    let existing = match fs::read(&target) {
+        Ok(bytes) => Some(String::from_utf8(bytes).map_err(|e| {
+            with_path(
+                &target,
+                "cannot read",
+                io::Error::new(io::ErrorKind::InvalidData, e),
+            )
+        })?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(with_path(&target, "cannot read", e)),
+    };
+
+    let updated = replace_or_append(existing.as_deref().unwrap_or(""), block);
+    if existing.as_deref() == Some(updated.as_str()) {
+        return Ok(()); // already installed: keep the original backup
+    }
+
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| with_path(parent, "cannot create", e))?;
+    }
+
+    // Backup and temp file get the rc's own permission bits from the start, so
+    // a 0600 rc never leaves a more readable copy behind. A brand-new rc gets
+    // 0644, matching what shells create for ordinary dotfiles.
+    let mode = match fs::metadata(&target) {
+        Ok(m) => mode_bits(&m),
+        Err(_) => 0o644,
+    };
+
+    if let Some(prev) = &existing {
+        let bak = sibling(&target, ".git-nav.bak");
+        write_with_mode(&bak, prev.as_bytes(), mode)
+            .map_err(|e| with_path(&bak, "cannot write backup", e))?;
+    }
+
+    let tmp = sibling(&target, ".git-nav.tmp");
+    let result = (|| {
+        write_with_mode(&tmp, updated.as_bytes(), mode)?;
+        if existing.is_some() {
+            fs::set_permissions(&tmp, fs::metadata(&target)?.permissions())?;
+        }
+        fs::rename(&tmp, &target)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(with_path(&target, "cannot write", e));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn mode_bits(m: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    m.permissions().mode() & 0o777
+}
+
+#[cfg(not(unix))]
+fn mode_bits(_: &fs::Metadata) -> u32 {
+    0o644
+}
+
+/// Write `data` to a brand-new file at `path` with `mode`. Any existing entry
+/// (a leftover file, or a planted symlink, which is removed rather than
+/// followed) is deleted first, and `create_new` (O_EXCL) refuses to follow or
+/// reuse anything that appears in between.
+#[cfg(unix)]
+fn write_with_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)?;
+    f.set_permissions(fs::Permissions::from_mode(mode))?; // undo any umask surprise
+    f.write_all(data)
+}
+
+#[cfg(not(unix))]
+fn write_with_mode(path: &Path, data: &[u8], _mode: u32) -> io::Result<()> {
+    fs::write(path, data)
 }
 
 fn rc_file_for(shell: &str) -> crate::Result<PathBuf> {
@@ -91,9 +216,30 @@ fn rc_file_for(shell: &str) -> crate::Result<PathBuf> {
     Ok(path)
 }
 
+/// Byte range of the last marker block, matching markers only when they
+/// take up a whole line (trailing whitespace and CR ignored).
+fn find_block(text: &str) -> Option<(usize, usize)> {
+    let mut start = None;
+    let mut end_of_block = None;
+    let mut pos = 0;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches('\n');
+        let trimmed = content.trim_end();
+        if trimmed == MARKER_START {
+            start = Some(pos);
+            end_of_block = None;
+        } else if trimmed == MARKER_END && start.is_some() && end_of_block.is_none() {
+            end_of_block = Some(pos + content.len());
+        }
+        pos += line.len();
+    }
+    start.zip(end_of_block)
+}
+
 fn replace_or_append(existing: &str, block: &str) -> String {
-    if let (Some(start), Some(end)) = (existing.find(MARKER_START), existing.find(MARKER_END)) {
-        let end = end + MARKER_END.len();
+    // Use the last start marker and look for the end only after it, so a
+    // lone or out-of-order marker never causes a splice over user text.
+    if let Some((start, end)) = find_block(existing) {
         let mut out = String::new();
         out.push_str(existing[..start].trim_end_matches('\n'));
         if !out.is_empty() {
@@ -122,6 +268,102 @@ mod tests {
         assert!(init_snippet("zsh").contains("gnav"));
         assert!(init_snippet("bash").contains("gnav"));
         assert!(init_snippet("fish").contains("function gnav"));
+    }
+
+    const WEIRD: &str = "/tmp/it's a $dir/git-nav";
+    const WEIRD_BS: &str = "/tmp/it's a \\ $dir/git-nav";
+
+    fn have(shell: &str) -> bool {
+        let ok = std::process::Command::new(shell)
+            .arg("--version")
+            .output()
+            .is_ok();
+        if !ok {
+            eprintln!("skipping {shell} checks: not installed");
+        }
+        ok
+    }
+
+    fn syntax_check(shell: &str, flag: &str, snippet: &str) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(shell)
+            .arg(flag)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(snippet.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{shell} {flag} failed: {}\n{snippet}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn quote_exe_exact() {
+        let p = Path::new(WEIRD);
+        assert_eq!(quote_exe(p, false), r"'/tmp/it'\''s a $dir/git-nav'");
+        assert_eq!(quote_exe(p, true), r"'/tmp/it\'s a $dir/git-nav'");
+        let b = Path::new(WEIRD_BS);
+        assert_eq!(quote_exe(b, true), r"'/tmp/it\'s a \\ $dir/git-nav'");
+        assert_eq!(quote_exe(b, false), r"'/tmp/it'\''s a \ $dir/git-nav'");
+    }
+
+    #[test]
+    fn snippet_contains_quoted_exe_and_no_bare_exe() {
+        for (shell, fish) in [("bash", false), ("zsh", false), ("fish", true)] {
+            let s = init_snippet_for(shell, Path::new(WEIRD));
+            let q = quote_exe(Path::new(WEIRD), fish);
+            assert!(s.contains(&format!("{q} ")), "{shell}:\n{s}");
+            assert!(!s.replace(&q, "").contains("git-nav"), "{shell}:\n{s}");
+        }
+    }
+
+    #[test]
+    fn snippets_pass_syntax_checks() {
+        for p in [WEIRD, WEIRD_BS] {
+            for (shell, flag) in [("bash", "-n"), ("zsh", "-n"), ("fish", "--no-execute")] {
+                if have(shell) {
+                    syntax_check(shell, flag, &init_snippet_for(shell, Path::new(p)));
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snippets_run_the_exact_path() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+        let tmp = tempfile::tempdir().unwrap();
+        // Directory name carries a quote, spaces, `$` and a backslash.
+        let dir = tmp.path().join("it's a $HOME \\ dir");
+        fs::create_dir(&dir).unwrap();
+        let exe = dir.join("git-nav");
+        fs::write(&exe, "#!/bin/sh\nprintf 'ran:%s' \"$0\"\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        for shell in ["bash", "zsh", "fish"] {
+            if !have(shell) {
+                continue;
+            }
+            let script = format!("{}\ngnav --version\n", init_snippet_for(shell, &exe));
+            let out = Command::new(shell).arg("-c").arg(&script).output().unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                format!("ran:{}", exe.display()),
+                "{shell}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     #[test]
@@ -176,5 +418,207 @@ mod tests {
                 .ends_with(".config/fish/config.fish")
         );
         assert!(rc_file_for("csh").is_err());
+    }
+
+    fn block() -> String {
+        format!("{MARKER_START}\nSNIP\n{MARKER_END}")
+    }
+
+    #[test]
+    fn lone_or_reversed_markers_append_without_loss() {
+        let text = format!("a\n{MARKER_END}\nb\n{MARKER_START}\nc\n");
+        let out = replace_or_append(&text, &block());
+        assert!(out.starts_with(text.trim_end()));
+        assert_eq!(out.matches("SNIP").count(), 1);
+        // A second pass replaces only the fresh block and loses nothing.
+        let again = replace_or_append(&out, &block());
+        assert_eq!(again, out);
+    }
+
+    #[test]
+    fn install_creates_missing_rc_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join("sub/.zshrc");
+        install_into(&rc, &block()).unwrap();
+        let first = fs::read(&rc).unwrap();
+        assert_eq!(String::from_utf8_lossy(&first).matches("SNIP").count(), 1);
+        install_into(&rc, &block()).unwrap();
+        assert_eq!(fs::read(&rc).unwrap(), first);
+    }
+
+    #[test]
+    fn install_writes_backup_of_previous_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        fs::write(&rc, "export A=1\n").unwrap();
+        install_into(&rc, &block()).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".bashrc.git-nav.bak")).unwrap(),
+            "export A=1\n"
+        );
+        assert!(fs::read_to_string(&rc).unwrap().starts_with("export A=1"));
+    }
+
+    #[test]
+    fn install_reversed_markers_keeps_text_adds_one_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        let text = format!("x\n{MARKER_END}\ny\n{MARKER_START}\nz\n");
+        fs::write(&rc, &text).unwrap();
+        install_into(&rc, &block()).unwrap();
+        let out = fs::read_to_string(&rc).unwrap();
+        assert!(out.starts_with(text.trim_end()));
+        assert_eq!(out.matches("SNIP").count(), 1);
+    }
+
+    #[test]
+    fn install_invalid_utf8_aborts_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".zshrc");
+        let bytes = b"export X=\xff\xfe\n".to_vec();
+        fs::write(&rc, &bytes).unwrap();
+        let err = install_into(&rc, &block()).unwrap_err();
+        assert!(err.to_string().contains(".zshrc"));
+        assert_eq!(fs::read(&rc).unwrap(), bytes);
+        assert!(!dir.path().join(".zshrc.git-nav.bak").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_unreadable_rc_aborts_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root ignores file modes
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".zshrc");
+        fs::write(&rc, "keep\n").unwrap();
+        fs::set_permissions(&rc, fs::Permissions::from_mode(0o000)).unwrap();
+        let res = install_into(&rc, &block());
+        fs::set_permissions(&rc, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(res.unwrap_err().to_string().contains(".zshrc"));
+        assert_eq!(fs::read_to_string(&rc).unwrap(), "keep\n");
+        assert_eq!(
+            fs::metadata(&rc).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_keeps_symlink_and_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles/zshrc");
+        fs::create_dir_all(real.parent().unwrap()).unwrap();
+        fs::write(&real, "old\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.path().join(".zshrc");
+        symlink(&real, &link).unwrap();
+        install_into(&link, &block()).unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let out = fs::read_to_string(&real).unwrap();
+        assert!(out.starts_with("old") && out.contains("SNIP"));
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("dotfiles/zshrc.git-nav.bak")).unwrap(),
+            "old\n"
+        );
+    }
+
+    #[test]
+    fn inline_markers_are_not_matched() {
+        let text = format!("echo '{MARKER_START}' # n\nkeep me\necho '{MARKER_END}'\nafter\n");
+        let out = replace_or_append(&text, &block());
+        assert!(out.starts_with(text.trim_end()));
+        assert_eq!(out.matches("SNIP").count(), 1);
+    }
+
+    #[test]
+    fn identical_reinstall_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        fs::write(&rc, "orig\n").unwrap();
+        install_into(&rc, &block()).unwrap();
+        install_into(&rc, &block()).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".bashrc.git-nav.bak")).unwrap(),
+            "orig\n"
+        );
+    }
+
+    #[cfg(unix)]
+    fn mode_of(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(p: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_backup_keeps_private_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        fs::write(&rc, "export SECRET=1\n").unwrap();
+        set_mode(&rc, 0o600);
+        install_into(&rc, &block()).unwrap();
+        assert_eq!(mode_of(&rc), 0o600);
+        assert_eq!(mode_of(&dir.path().join(".bashrc.git-nav.bak")), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_tightens_preexisting_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        let bak = dir.path().join(".bashrc.git-nav.bak");
+        fs::write(&rc, "export SECRET=1\n").unwrap();
+        set_mode(&rc, 0o600);
+        fs::write(&bak, "stale\n").unwrap();
+        set_mode(&bak, 0o644);
+        install_into(&rc, &block()).unwrap();
+        assert_eq!(mode_of(&bak), 0o600);
+        assert_eq!(fs::read_to_string(&bak).unwrap(), "export SECRET=1\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_replaces_preexisting_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        let tmp = dir.path().join(".bashrc.git-nav.tmp");
+        fs::write(&rc, "export SECRET=1\n").unwrap();
+        set_mode(&rc, 0o600);
+        fs::write(&tmp, "leftover\n").unwrap();
+        set_mode(&tmp, 0o644);
+        install_into(&rc, &block()).unwrap();
+        assert!(!tmp.exists());
+        assert_eq!(mode_of(&rc), 0o600);
+        assert!(fs::read_to_string(&rc).unwrap().contains("SNIP"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_new_rc_is_0644() {
+        // 0644 matches ordinary dotfiles; the process umask may only tighten it.
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".zshrc");
+        install_into(&rc, &block()).unwrap();
+        let mode = mode_of(&rc);
+        assert!(mode == 0o644 || mode == 0o600, "mode {mode:o}");
+        assert_eq!(mode & 0o133, 0);
     }
 }

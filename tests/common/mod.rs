@@ -1,0 +1,49 @@
+//! Shared helpers for integration tests. Git runs isolated from the
+//! developer's global/system config; env is set per `Command`, never on the
+//! test process.
+#![allow(dead_code)]
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+/// Run `git` in `dir` with global/system config disabled and signing off.
+/// Panics (including stderr) if the command fails.
+pub fn git(dir: &Path, args: &[&str]) {
+    git_output(dir, args);
+}
+
+/// Like [`git`], but returns trimmed stdout.
+pub fn git_output(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git failed to spawn");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed in {dir:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `git init -b main` plus a repo-local identity.
+pub fn init_repo(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(
+        dir,
+        &["config", "--local", "user.email", "test@example.com"],
+    );
+    git(dir, &["config", "--local", "user.name", "Test"]);
+}
+
+/// Write `name` with `content` and commit it.
+pub fn commit_file(dir: &Path, name: &str, content: &str) {
+    fs::write(dir.join(name), content).unwrap();
+    git(dir, &["add", name]);
+    git(dir, &["commit", "-q", "-m", "add file"]);
+}

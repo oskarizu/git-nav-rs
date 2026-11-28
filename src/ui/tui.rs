@@ -177,10 +177,10 @@ fn run_loop(
             KeyCode::Esc => return Ok(None),
             KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => return Ok(None),
             KeyCode::Enter => {
-                if let Some(cur) = state.selected() {
-                    if let Some(&idx) = filtered.get(cur) {
-                        return Ok(Some(idx));
-                    }
+                if let Some(cur) = state.selected()
+                    && let Some(&idx) = filtered.get(cur)
+                {
+                    return Ok(Some(idx));
                 }
             }
             KeyCode::Up => move_selection(&mut state, -1, filtered.len()),

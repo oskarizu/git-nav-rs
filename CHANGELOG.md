@@ -7,6 +7,41 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-11-28
+
+### Security
+
+- Control characters in repo names, branches, authors and paths are no longer
+  passed to the terminal in the fallback list and messages.
+- Scanned repos' local config can no longer run commands through
+  `core.fsmonitor` or log signature verification (`log.showSignature` with
+  `gpg.program`).
+- `--install-shell` no longer overwrites an unreadable rc file (non-UTF-8 or
+  permission errors abort untouched), keeps symlinked rc files as symlinks,
+  writes atomically, and saves a `.git-nav.bak` backup of the previous content;
+  backup and temporary files keep the rc file's permissions.
+- The executable path is now quoted in the generated shell function, so paths
+  with spaces or shell metacharacters work and cannot run code.
+
+### Changed
+
+- Changes inside submodules no longer count as dirty
+  (`--ignore-submodules=all`).
+- Release workflow hardening: actions pinned by commit SHA, least-privilege
+  permissions, artifacts verified before build, and build provenance
+  attestations for the tarballs (verify with
+  `gh attestation verify <tarball> --repo oskarizu/git-nav-rs`).
+- CI hardening: SHA-pinned actions, least privilege, an MSRV job and a
+  separate audit job.
+- The README now recommends `cargo install --locked`.
+
+### Fixed
+
+- The MSRV metadata is corrected to 1.88 (0.2.2 already required it through
+  ratatui 0.30).
+- Bumped `rustix` to 1.1.6 for RUSTSEC-2026-0486 (unsound xattr functions;
+  not reachable from git-nav).
+
 ## [0.2.2] - 2026-08-23
 
 ### Added
@@ -64,7 +99,8 @@ First public release. Full rewrite of an earlier Python prototype.
 - Dual-licensed MIT OR Apache-2.0. Published to
   [crates.io](https://crates.io/crates/git-nav).
 
-[Unreleased]: https://github.com/oskarizu/git-nav-rs/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/oskarizu/git-nav-rs/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/oskarizu/git-nav-rs/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/oskarizu/git-nav-rs/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/oskarizu/git-nav-rs/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/oskarizu/git-nav-rs/releases/tag/v0.2.0

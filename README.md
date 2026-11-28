@@ -20,24 +20,24 @@ bottom of your terminal (like fzf) — no fullscreen takeover.
 
 ## Install
 
-Requires Rust ≥ 1.85 (for the 2024 edition).
+Requires Rust ≥ 1.88.
 
 From crates.io:
 
 ```sh
-cargo install git-nav
+cargo install --locked git-nav
 ```
 
 Or straight from the git repository:
 
 ```sh
-cargo install --git https://github.com/oskarizu/git-nav-rs
+cargo install --locked --git https://github.com/oskarizu/git-nav-rs
 ```
 
 Or from a local checkout:
 
 ```sh
-cargo install --path .
+cargo install --locked --path .
 ```
 
 Then wire up the shell function so `cd` actually happens — pick one:
