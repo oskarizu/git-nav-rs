@@ -7,8 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use std::path::Path;
 
-use common::{commit_file, git, git_output, init_repo};
-use git_nav::git::get_repo_info;
+use common::{commit_file, git, git_output, info_for, init_repo};
 
 #[test]
 fn fsmonitor_does_not_run() {
@@ -26,7 +25,7 @@ fn fsmonitor_does_not_run() {
             &format!("touch {}", marker.display()),
         ],
     );
-    let info = get_repo_info(&repo, None);
+    let info = info_for(&repo);
     assert_eq!(info.branch, "main");
     assert!(!marker.exists(), "core.fsmonitor was executed");
 }
@@ -48,7 +47,7 @@ fn log_signature_program_does_not_run() {
         &repo,
         &["config", "--local", "gpg.program", script.to_str().unwrap()],
     );
-    let info = get_repo_info(&repo, None);
+    let info = info_for(&repo);
     assert!(!marker.exists(), "gpg.program was executed");
     assert_eq!(info.author, "Test");
 }
@@ -56,7 +55,7 @@ fn log_signature_program_does_not_run() {
 #[test]
 fn non_git_dir_reports_error() {
     let tmp = tempfile::tempdir().unwrap();
-    assert_eq!(get_repo_info(tmp.path(), None).branch, "(error)");
+    assert_eq!(info_for(tmp.path()).branch, "(error)");
 }
 
 /// Rewrite HEAD as a commit carrying a (fake) `gpgsig` header, so that

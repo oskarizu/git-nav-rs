@@ -85,8 +85,7 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
     }
 
     let groups = model::build_groups(scanner::find_repos(&root, cfg.max_depth), cfg.git_timeout());
-    let repos = model::flatten(&groups);
-    if repos.is_empty() {
+    if model::flatten(&groups).is_empty() {
         eprintln!(
             "No git repos found under {}",
             ui::render::sanitize(&root.display().to_string())
@@ -94,7 +93,11 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let mut infos = git::gather_infos(&repos, cfg.git_timeout(), cfg.status_enabled());
+    let mut infos = git::GroupInfo::flatten(git::gather_group_infos(
+        &groups,
+        cfg.git_timeout(),
+        cfg.status_enabled(),
+    ));
     infos.sort_by_cached_key(|a| a.name.to_lowercase());
 
     let stdout_is_tty = io::stdout().is_terminal();

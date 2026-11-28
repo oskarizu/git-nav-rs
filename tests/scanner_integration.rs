@@ -11,7 +11,7 @@ use tempfile::TempDir;
 mod common;
 
 #[test]
-fn scan_then_gather_infos_returns_expected_repo() {
+fn scan_then_group_infos_returns_expected_repo() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
 
@@ -23,9 +23,10 @@ fn scan_then_gather_infos_returns_expected_repo() {
     let found = git_nav::scanner::find_repos(root, 4);
     assert_eq!(found.len(), 1);
     assert!(found[0].path.ends_with("my-repo"));
-    let repos: Vec<_> = found.into_iter().map(|d| d.path).collect();
 
-    let infos = git_nav::git::gather_infos(&repos, None, true);
+    let groups = git_nav::model::build_groups(found, None);
+    let infos =
+        git_nav::git::GroupInfo::flatten(git_nav::git::gather_group_infos(&groups, None, true));
     assert_eq!(infos.len(), 1);
     let info = &infos[0];
     assert_eq!(info.name, "my-repo");

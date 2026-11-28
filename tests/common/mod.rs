@@ -63,3 +63,23 @@ pub fn worktree_add(main: &Path, dest: &Path, branch: &str) {
         ],
     );
 }
+
+/// Info for one directory through the production path
+/// (`gather_group_infos`), as a lone main checkout. The directory need not be
+/// a repository.
+pub fn info_for(path: &Path) -> git_nav::git::RepoInfo {
+    use git_nav::model::{Checkout, CheckoutRole, RepoGroup};
+    let group = RepoGroup {
+        key: path.to_path_buf(),
+        main: Checkout {
+            path: path.to_path_buf(),
+            kind: CheckoutRole::Main,
+            branch: None,
+        },
+        worktrees: Vec::new(),
+        partial: false,
+    };
+    git_nav::git::gather_group_infos(&[group], None, true)
+        .remove(0)
+        .main
+}
