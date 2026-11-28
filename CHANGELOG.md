@@ -9,6 +9,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `status = false` config option skips `git status` (no dirty/ahead/behind
+  info) for scanning untrusted trees.
 - Each git command now has a deadline (default 5 s, `git_timeout_secs` in
   `config.toml`, `0` disables it). A repo that exceeds it shows `(timeout)`
   as its branch and its git process is killed.

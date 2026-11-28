@@ -26,6 +26,10 @@ pub struct Config {
     /// Per-git-command deadline in seconds; 0 disables it. Default 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_timeout_secs: Option<u64>,
+    /// `false` skips `git status` (no dirty/ahead/behind info), so
+    /// `.gitattributes` filter drivers cannot run. Absent means `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<bool>,
 }
 
 /// The on-disk shape. `depth` is the deprecated 0.2.x key, which counted one
@@ -36,6 +40,7 @@ struct RawConfig {
     max_depth: Option<u32>,
     depth: Option<u32>,
     git_timeout_secs: Option<u64>,
+    status: Option<bool>,
 }
 
 impl From<RawConfig> for Config {
@@ -48,6 +53,7 @@ impl From<RawConfig> for Config {
             root: raw.root,
             max_depth,
             git_timeout_secs: raw.git_timeout_secs,
+            status: raw.status,
         }
     }
 }
@@ -59,6 +65,11 @@ impl Config {
             0 => None,
             n => Some(Duration::from_secs(n)),
         }
+    }
+
+    /// Whether `git status` runs for each repo. Default true.
+    pub fn status_enabled(&self) -> bool {
+        self.status.unwrap_or(true)
     }
 
     pub fn expanded_root(&self) -> PathBuf {
@@ -142,6 +153,7 @@ pub fn load_or_init(root_override: Option<&Path>) -> crate::Result<Config> {
             root: root.to_path_buf(),
             max_depth: DEFAULT_DEPTH,
             git_timeout_secs: None,
+            status: None,
         });
     }
     prompt_and_save()
@@ -175,6 +187,7 @@ pub fn prompt_and_save() -> crate::Result<Config> {
         root,
         max_depth: DEFAULT_DEPTH,
         git_timeout_secs: None,
+        status: None,
     };
     save(&cfg)?;
     Ok(cfg)
@@ -240,6 +253,7 @@ mod tests {
             root: PathBuf::from("/tmp/repos"),
             max_depth: 3,
             git_timeout_secs: Some(2),
+            status: None,
         };
         let text = toml::to_string_pretty(&cfg).unwrap();
         let parsed: Config = toml::from_str(&text).unwrap();
@@ -254,6 +268,7 @@ mod tests {
             root: PathBuf::from("/x"),
             max_depth: 1,
             git_timeout_secs: t,
+            status: None,
         };
         assert_eq!(cfg(None).git_timeout(), Some(Duration::from_secs(5)));
         assert_eq!(cfg(Some(2)).git_timeout(), Some(Duration::from_secs(2)));
@@ -295,8 +310,24 @@ mod tests {
             root: root.clone(),
             max_depth: 1,
             git_timeout_secs: None,
+            status: None,
         };
         assert_eq!(cfg.expanded_root(), root);
+    }
+
+    #[test]
+    fn status_defaults_to_enabled_and_is_not_written() {
+        let cfg: Config = toml::from_str("root = \"/x\"\n").unwrap();
+        assert_eq!(cfg.status, None);
+        assert!(cfg.status_enabled());
+        assert!(!toml::to_string_pretty(&cfg).unwrap().contains("status"));
+        let off: Config = toml::from_str("root = \"/x\"\nstatus = false\n").unwrap();
+        assert!(!off.status_enabled());
+        assert!(
+            toml::to_string_pretty(&off)
+                .unwrap()
+                .contains("status = false")
+        );
     }
 
     #[test]

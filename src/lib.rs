@@ -90,7 +90,7 @@ fn run_interactive(parsed: ParsedArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let mut infos = git::gather_infos(&repos, cfg.git_timeout());
+    let mut infos = git::gather_infos(&repos, cfg.git_timeout(), cfg.status_enabled());
     infos.sort_by_cached_key(|a| a.name.to_lowercase());
 
     let stdout_is_tty = io::stdout().is_terminal();

@@ -79,6 +79,7 @@ and stores your answer at `~/.config/git-nav/config.toml`
 root = "/Users/you/projects"
 max_depth = 5
 # git_timeout_secs = 5
+# status = false
 ```
 
 - `max_depth` is how many directory levels below `root` are searched for repos:
@@ -90,6 +91,12 @@ max_depth = 5
 - `git_timeout_secs` (optional, default 5) is the deadline for each git
   command per repo. A repo that exceeds it shows `(timeout)` as its branch.
   `0` disables the deadline.
+- `status` (optional, default `true`) set to `false` skips `git status`, so
+  `.gitattributes` filter drivers in a scanned repo's config cannot run. Use it
+  when scanning untrusted trees. The trade-off: no dirty or ahead/behind info
+  (STATUS shows `-`). Branch (`(detached)` for a detached HEAD) and short sha
+  still come from `git symbolic-ref` and `git rev-parse`, which touch neither
+  the index nor the worktree. Config only, there is no flag.
 
 - `git-nav --reset` re-runs the prompt.
 - `git-nav --config-path` prints the file location.

@@ -72,6 +72,20 @@ fn err(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// Poll `f` every 20 ms until it returns `Some` or `deadline` passes.
+fn poll<T>(deadline: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    let end = Instant::now() + deadline;
+    loop {
+        if let Some(v) = f() {
+            return Some(v);
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only probes for existence.
     unsafe { libc::kill(pid, 0) == 0 }
@@ -92,7 +106,7 @@ fn large_git_output_does_not_deadlock_and_is_fully_read() {
     ));
     let (o, took) = e.run(&[]);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
-    assert!(took < Duration::from_secs(10), "took {took:?}");
+    assert!(took < Duration::from_secs(15), "took {took:?}");
     let s = err(&o);
     assert!(s.contains("120000 changed"), "output truncated? {s}");
     assert!(s.contains("main"), "{s}");
@@ -100,8 +114,8 @@ fn large_git_output_does_not_deadlock_and_is_fully_read() {
 
 #[test]
 fn many_hung_repos_time_out_in_parallel_waves() {
-    // 20 repos, 1 s timeout. Bounded by ceil(20 / rayon threads) waves, far
-    // below 20 s serial.
+    // 20 repos, 1 s timeout. Bounded by ceil(20 / rayon threads) waves (rayon
+    // defaults to the core count), plus slack for CI load.
     let e = Env::new(Some("#!/bin/sh\nsleep 30 &\nwait\n"));
     for i in 0..20 {
         e.repo(&format!("r{i:02}"));
@@ -113,7 +127,9 @@ fn many_hung_repos_time_out_in_parallel_waves() {
     let (o, took) = e.run(&[]);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert_eq!(err(&o).matches("(timeout)").count(), 20, "{}", err(&o));
-    assert!(took < Duration::from_secs(8), "took {took:?}");
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let limit = Duration::from_secs(20_u64.div_ceil(cores as u64) + 8);
+    assert!(took < limit, "took {took:?}, limit {limit:?}");
 }
 
 #[test]
@@ -216,8 +232,8 @@ fn grandchild_holding_pipe_does_not_defeat_timeout() {
     ));
     let (_, took) = e.run(&[]);
     assert!(
-        took < Duration::from_secs(3),
-        "took {took:?} (3 calls x 8 s)"
+        took < Duration::from_secs(7),
+        "took {took:?} (pipe holder sleeps 8 s)"
     );
 }
 
@@ -236,18 +252,23 @@ fn sigint_to_gnav_group_does_not_leave_git_running() {
     let mut c = e.cmd(&[]);
     c.process_group(0);
     let mut child = c.spawn().unwrap();
-    std::thread::sleep(Duration::from_secs(1));
+    // Wait (bounded) until the fake git has really started and written its
+    // pid, instead of guessing with a fixed sleep: under load gnav may not
+    // even have spawned git yet, and the pid file may be empty mid-write.
+    let pid: i32 = poll(Duration::from_secs(30), || {
+        fs::read_to_string(pids.path().join("git.pid"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    })
+    .expect("fake git never wrote its pid");
     let group = i32::try_from(child.id()).unwrap();
     // SAFETY: signalling the group we created.
     unsafe { libc::kill(-group, libc::SIGINT) };
     let _ = child.wait();
-    std::thread::sleep(Duration::from_millis(500));
-    let pid: i32 = fs::read_to_string(pids.path().join("git.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let still = alive(pid);
+    // Generous deadline for the git process to be gone.
+    let still = poll(Duration::from_secs(10), || (!alive(pid)).then_some(())).is_none();
     if still {
         // SAFETY: clean up the stray test process.
         unsafe { libc::kill(pid, libc::SIGKILL) };

@@ -75,10 +75,10 @@ fn git_cmd(path: &Path) -> Command {
     cmd
 }
 
-pub fn gather_infos(paths: &[PathBuf], timeout: Option<Duration>) -> Vec<RepoInfo> {
+pub fn gather_infos(paths: &[PathBuf], timeout: Option<Duration>, status: bool) -> Vec<RepoInfo> {
     paths
         .par_iter()
-        .map(|p| get_repo_info(p, timeout))
+        .map(|p| get_repo_info_with(p, timeout, status))
         .collect()
 }
 
@@ -163,9 +163,9 @@ fn reap(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-pub fn get_repo_info(path: &Path, timeout: Option<Duration>) -> RepoInfo {
-    let mut info = RepoInfo::placeholder(path);
-
+/// Branch, sha and dirty/ahead/behind from `git status`. False when the
+/// command timed out and the remaining calls should be skipped.
+fn read_status(path: &Path, timeout: Option<Duration>, info: &mut RepoInfo) -> bool {
     match run_with_timeout(
         {
             let mut c = git_cmd(path);
@@ -181,16 +181,78 @@ pub fn get_repo_info(path: &Path, timeout: Option<Duration>) -> RepoInfo {
     ) {
         Run::Done(output) if output.status.success() => {
             if let Ok(stdout) = String::from_utf8(output.stdout) {
-                parse_status(&stdout, &mut info);
+                parse_status(&stdout, info);
                 info.status_ok = true;
             }
         }
         Run::TimedOut => {
             // A repo that hangs on status will hang on the rest too.
             info.branch = "(timeout)".into();
-            return info;
+            return false;
         }
         _ => info.branch = "(error)".into(),
+    }
+    true
+}
+
+/// Branch and sha without `git status`, for `status = false`. Only
+/// `symbolic-ref` and `rev-parse` run: both read `HEAD` and the ref store and
+/// never touch the index or the worktree, so no `.gitattributes` filter
+/// driver, hook or fsmonitor can be triggered. `symbolic-ref` (unlike
+/// `rev-parse --abbrev-ref HEAD`) also works on an unborn branch. Its exit
+/// code 1 means a detached HEAD, shown as `(detached)` like `git status` does.
+/// STATUS stays unknown (`status_ok` false). False on timeout.
+fn read_head(path: &Path, timeout: Option<Duration>, info: &mut RepoInfo) -> bool {
+    let mut branch = git_cmd(path);
+    branch.args(["symbolic-ref", "-q", "--short", "HEAD"]);
+    match run_with_timeout(branch, timeout) {
+        Run::Done(output) if output.status.success() => {
+            if let Ok(stdout) = String::from_utf8(output.stdout) {
+                info.branch = stdout.trim_end_matches('\n').to_string();
+            }
+        }
+        Run::Done(output) if output.status.code() == Some(1) => info.branch = "(detached)".into(),
+        Run::TimedOut => {
+            info.branch = "(timeout)".into();
+            return false;
+        }
+        _ => {
+            info.branch = "(error)".into();
+            return true;
+        }
+    }
+
+    let mut sha = git_cmd(path);
+    sha.args(["rev-parse", "--verify", "-q", "HEAD"]);
+    match run_with_timeout(sha, timeout) {
+        Run::Done(output) if output.status.success() => {
+            if let Ok(stdout) = String::from_utf8(output.stdout) {
+                info.sha = stdout.trim().chars().take(7).collect();
+            }
+        }
+        Run::TimedOut => return false,
+        // Unborn branch: no commit yet, the sha stays "-".
+        _ => {}
+    }
+    true
+}
+
+pub fn get_repo_info(path: &Path, timeout: Option<Duration>) -> RepoInfo {
+    get_repo_info_with(path, timeout, true)
+}
+
+/// Gather one repo's info. With `status` false, `git status` is never run
+/// (see [`read_head`]) and the STATUS cell stays unknown.
+pub fn get_repo_info_with(path: &Path, timeout: Option<Duration>, status: bool) -> RepoInfo {
+    let mut info = RepoInfo::placeholder(path);
+
+    let proceed = if status {
+        read_status(path, timeout, &mut info)
+    } else {
+        read_head(path, timeout, &mut info)
+    };
+    if !proceed {
+        return info;
     }
 
     let mut remote = git_cmd(path);
