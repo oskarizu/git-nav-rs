@@ -9,6 +9,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Breaking:** `--init` now rejects unknown shells with an error (exit 1)
+  instead of printing the bash snippet.
 - Error messages now include the file they refer to (e.g. config parse errors
   name the config path).
 

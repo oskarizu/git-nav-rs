@@ -507,3 +507,46 @@ fn readonly_dir_0500_with_0600_rc_errors_cleanly() {
     assert_eq!(n, [".bashrc"]);
     assert_eq!(fs::read_to_string(&rc).unwrap(), "export SECRET=1\n");
 }
+
+fn run_with_shell(home: &Path, shell: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_git-nav"))
+        .arg("--install-shell")
+        .env("HOME", home)
+        .env("SHELL", shell)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn unsupported_or_miscased_shell_errors_before_any_file_io() {
+    for sh in ["/bin/tcsh", "/bin/ZSH"] {
+        let t = tempfile::tempdir().unwrap();
+        let o = run_with_shell(t.path(), sh);
+        assert_eq!(o.status.code(), Some(1), "{sh}");
+        let name = sh.rsplit('/').next().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&o.stderr).trim(),
+            format!("git-nav: unsupported shell: {name} (supported: bash, zsh, fish)")
+        );
+        assert!(o.stdout.is_empty(), "{sh}");
+        assert_eq!(
+            fs::read_dir(t.path()).unwrap().count(),
+            0,
+            "{sh}: HOME touched"
+        );
+    }
+}
+
+#[test]
+fn wrapper_passes_init_error_through_without_cd() {
+    let script = format!(
+        "eval \"$('{exe}' --init bash)\"\ncd /usr\ngnav --init csh\nr=$?\necho \"ret=$r pwd=$PWD\"\n",
+        exe = env!("CARGO_BIN_EXE_git-nav")
+    );
+    let o = Command::new("bash").arg("-c").arg(script).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "ret=1 pwd=/usr\n");
+    assert!(
+        String::from_utf8_lossy(&o.stderr)
+            .contains("unsupported shell: csh (supported: bash, zsh, fish)")
+    );
+}

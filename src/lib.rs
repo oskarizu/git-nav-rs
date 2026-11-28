@@ -39,7 +39,7 @@ pub fn run_with(args: impl IntoIterator<Item = OsString>) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Init { shell: sh } => {
-            print!("{}", shell::init_snippet(&sh));
+            print!("{}", shell::init_snippet(&sh)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::InstallShell => {

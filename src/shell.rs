@@ -10,16 +10,28 @@ use std::path::{Path, PathBuf};
 const MARKER_START: &str = "# >>> git-nav shell integration >>>";
 const MARKER_END: &str = "# <<< git-nav shell integration <<<";
 
-pub fn init_snippet(shell: &str) -> String {
+/// Shells with a wrapper snippet and an rc file. Matching is exact and
+/// case-sensitive (`ZSH` is rejected).
+fn validate_shell(shell: &str) -> crate::Result<()> {
+    match shell {
+        "bash" | "zsh" | "fish" => Ok(()),
+        other => Err(anyhow::anyhow!(
+            "unsupported shell: {other} (supported: bash, zsh, fish)"
+        )),
+    }
+}
+
+pub fn init_snippet(shell: &str) -> crate::Result<String> {
     let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("git-nav"));
     init_snippet_for(shell, &exe)
 }
 
 /// Build the wrapper snippet for `shell` with `exe` as the quoted executable.
-pub fn init_snippet_for(shell: &str, exe: &Path) -> String {
+pub fn init_snippet_for(shell: &str, exe: &Path) -> crate::Result<String> {
+    validate_shell(shell)?;
     let fish = shell == "fish";
     let exe = quote_exe(exe, fish);
-    match shell {
+    Ok(match shell {
         "fish" => format!(
             r#"function gnav
     switch "$argv[1]"
@@ -52,7 +64,7 @@ end
 }}
 "#
         ),
-    }
+    })
 }
 
 /// Quote `exe` as a single shell word. POSIX: single quotes with `'` written
@@ -85,8 +97,9 @@ pub fn install(shell_override: Option<&str>) -> crate::Result<PathBuf> {
         })
         .unwrap_or_else(|| "bash".into());
 
+    validate_shell(&shell)?;
     let rc = rc_file_from_env(&shell)?;
-    let snippet = init_snippet(&shell);
+    let snippet = init_snippet(&shell)?;
     let block = format!("{MARKER_START}\n{snippet}{MARKER_END}");
 
     install_into(&rc, &block)?;
@@ -216,7 +229,10 @@ fn rc_file_for(shell: &str, home: &Path) -> crate::Result<PathBuf> {
         "zsh" => home.join(".zshrc"),
         "bash" => home.join(".bashrc"),
         "fish" => home.join(".config/fish/config.fish"),
-        other => return Err(anyhow::anyhow!("unsupported shell: {other}")),
+        other => {
+            validate_shell(other)?;
+            unreachable!("validate_shell accepts only the shells above")
+        }
     };
     Ok(path)
 }
@@ -270,9 +286,9 @@ mod tests {
 
     #[test]
     fn snippet_covers_all_shells() {
-        assert!(init_snippet("zsh").contains("gnav"));
-        assert!(init_snippet("bash").contains("gnav"));
-        assert!(init_snippet("fish").contains("function gnav"));
+        assert!(init_snippet("zsh").unwrap().contains("gnav"));
+        assert!(init_snippet("bash").unwrap().contains("gnav"));
+        assert!(init_snippet("fish").unwrap().contains("function gnav"));
     }
 
     const WEIRD: &str = "/tmp/it's a $dir/git-nav";
@@ -326,7 +342,7 @@ mod tests {
     #[test]
     fn snippet_contains_quoted_exe_and_no_bare_exe() {
         for (shell, fish) in [("bash", false), ("zsh", false), ("fish", true)] {
-            let s = init_snippet_for(shell, Path::new(WEIRD));
+            let s = init_snippet_for(shell, Path::new(WEIRD)).unwrap();
             let q = quote_exe(Path::new(WEIRD), fish);
             assert!(s.contains(&format!("{q} ")), "{shell}:\n{s}");
             assert!(!s.replace(&q, "").contains("git-nav"), "{shell}:\n{s}");
@@ -338,7 +354,7 @@ mod tests {
         for p in [WEIRD, WEIRD_BS] {
             for (shell, flag) in [("bash", "-n"), ("zsh", "-n"), ("fish", "--no-execute")] {
                 if have(shell) {
-                    syntax_check(shell, flag, &init_snippet_for(shell, Path::new(p)));
+                    syntax_check(shell, flag, &init_snippet_for(shell, Path::new(p)).unwrap());
                 }
             }
         }
@@ -360,7 +376,10 @@ mod tests {
             if !have(shell) {
                 continue;
             }
-            let script = format!("{}\ngnav --version\n", init_snippet_for(shell, &exe));
+            let script = format!(
+                "{}\ngnav --version\n",
+                init_snippet_for(shell, &exe).unwrap()
+            );
             let out = Command::new(shell).arg("-c").arg(&script).output().unwrap();
             assert_eq!(
                 String::from_utf8_lossy(&out.stdout),
@@ -376,13 +395,27 @@ mod tests {
         // Prevents regressions where `gnav --help` would try to `cd`
         // into the help output.
         for shell in ["bash", "zsh", "fish"] {
-            let s = init_snippet(shell);
+            let s = init_snippet(shell).unwrap();
             for flag in ["--help", "--version", "--config-path", "--init"] {
                 assert!(
                     s.contains(flag),
                     "{shell} snippet missing passthrough for {flag}:\n{s}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn unknown_or_miscased_shell_is_rejected() {
+        for sh in ["csh", "zhs", "ZSH", "", "nushell"] {
+            let e = init_snippet_for(sh, Path::new("/x"))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                e,
+                format!("unsupported shell: {sh} (supported: bash, zsh, fish)")
+            );
+            assert!(init_snippet(sh).is_err());
         }
     }
 

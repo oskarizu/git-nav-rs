@@ -132,6 +132,55 @@ fn init_emits_gnav_function_per_shell() {
 }
 
 #[test]
+fn init_rejects_unknown_shells() {
+    for shell in ["csh", "zhs", "ZSH"] {
+        let o = run(&["--init", shell], "");
+        assert_eq!(o.status.code(), Some(1), "{shell}");
+        assert!(
+            stderr(&o).contains(&format!("unsupported shell: {shell}")),
+            "{shell}: {}",
+            stderr(&o)
+        );
+        assert_eq!(stdout(&o), "", "{shell}");
+    }
+}
+
+#[test]
+fn init_rejects_empty_shell_with_exact_message() {
+    let o = run(&["--init", ""], "");
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stderr(&o),
+        "git-nav: unsupported shell:  (supported: bash, zsh, fish)\n"
+    );
+    assert_eq!(stdout(&o), "");
+}
+
+#[test]
+fn init_rejects_non_utf8_shell() {
+    let o = run_os(
+        &[OsStr::new("--init"), OsStr::from_bytes(b"z\xffh")],
+        "",
+        |_| {},
+    );
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        stderr(&o).contains("unsupported shell: z"),
+        "{}",
+        stderr(&o)
+    );
+    assert_eq!(stdout(&o), "");
+}
+
+#[test]
+fn init_without_value_keeps_its_error() {
+    let o = run(&["--init"], "");
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("--init needs a shell (bash|zsh|fish)"));
+    assert_eq!(stdout(&o), "");
+}
+
+#[test]
 fn single_repo_selection_prints_exactly_the_path() {
     let (_t, root) = root();
     make_repo(&root.join("alpha"));
