@@ -7,6 +7,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Security
+
+- The interactive picker now also neutralises bidi and zero-width characters in
+  repo names, branches and authors.
+
 ### Fixed
 
 - Repositories in directories with non-UTF-8 names are now selected with their

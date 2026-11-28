@@ -19,6 +19,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::git::RepoInfo;
 use crate::ui::fuzzy;
+use crate::ui::render::sanitize;
 
 /// Chrome rows around the table (filter line + table header line + hint).
 const CHROME_ROWS: u16 = 4;
@@ -158,70 +159,125 @@ fn picker_height(term_h: u16, repo_count: usize) -> u16 {
     capped.min(cap_by_term)
 }
 
+/// Interactive picker state, independent of any terminal.
+struct App<'a> {
+    infos: &'a [RepoInfo],
+    filter: String,
+    table_state: TableState,
+    /// Indices into `infos` that match `filter`, in display order.
+    filtered: Vec<usize>,
+}
+
+/// What the event loop should do after a key press.
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    None,
+    Quit,
+    Select(PathBuf),
+}
+
+impl<'a> App<'a> {
+    fn new(infos: &'a [RepoInfo]) -> Self {
+        let mut table_state = TableState::default();
+        table_state.select(Some(0));
+        let mut app = Self {
+            infos,
+            filter: String::new(),
+            table_state,
+            filtered: Vec::new(),
+        };
+        app.refilter();
+        app
+    }
+
+    /// Recompute the filtered list and keep the selection in range.
+    fn refilter(&mut self) {
+        self.filtered = apply_filter(self.infos, &self.filter);
+        clamp_selection(&mut self.table_state, self.filtered.len());
+    }
+}
+
+/// Apply one key press to the state. Pure: no terminal I/O.
+fn handle_key(app: &mut App, key: KeyEvent) -> Action {
+    let KeyEvent {
+        code, modifiers, ..
+    } = key;
+    let len = app.filtered.len();
+
+    if let Some(c) = filter_char(code, modifiers) {
+        app.filter.push(c);
+        app.refilter();
+        return Action::None;
+    }
+
+    let action = match code {
+        KeyCode::Esc => Action::Quit,
+        KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => Action::Quit,
+        KeyCode::Enter => {
+            if let Some(cur) = app.table_state.selected()
+                && let Some(&idx) = app.filtered.get(cur)
+            {
+                Action::Select(app.infos[idx].path.clone())
+            } else {
+                Action::None
+            }
+        }
+        KeyCode::Up => {
+            move_selection(&mut app.table_state, -1, len);
+            Action::None
+        }
+        KeyCode::Down => {
+            move_selection(&mut app.table_state, 1, len);
+            Action::None
+        }
+        KeyCode::PageUp => {
+            move_selection(&mut app.table_state, -10, len);
+            Action::None
+        }
+        KeyCode::PageDown => {
+            move_selection(&mut app.table_state, 10, len);
+            Action::None
+        }
+        KeyCode::Home => {
+            app.table_state
+                .select(if len == 0 { None } else { Some(0) });
+            Action::None
+        }
+        KeyCode::End => {
+            app.table_state
+                .select(if len == 0 { None } else { Some(len - 1) });
+            Action::None
+        }
+        KeyCode::Backspace => {
+            app.filter.pop();
+            Action::None
+        }
+        _ => Action::None,
+    };
+    app.refilter();
+    action
+}
+
 fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stderr>>,
     infos: &[RepoInfo],
 ) -> crate::Result<Option<PathBuf>> {
-    let mut filter = String::new();
-    let mut state = TableState::default();
-    state.select(Some(0));
+    let mut app = App::new(infos);
 
     loop {
-        let filtered = apply_filter(infos, &filter);
-        clamp_selection(&mut state, filtered.len());
+        terminal.draw(|f| draw(f, &mut app))?;
 
-        terminal.draw(|f| draw(f, infos, &filtered, &filter, &mut state))?;
-
-        let Event::Key(KeyEvent {
-            code,
-            modifiers,
-            kind,
-            ..
-        }) = event::read()?
-        else {
+        let Event::Key(key) = event::read()? else {
             continue;
         };
-        if kind != KeyEventKind::Press {
+        if key.kind != KeyEventKind::Press {
             continue;
         }
 
-        if let Some(c) = filter_char(code, modifiers) {
-            filter.push(c);
-            continue;
-        }
-
-        match code {
-            KeyCode::Esc => return Ok(None),
-            KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => return Ok(None),
-            KeyCode::Enter => {
-                if let Some(cur) = state.selected()
-                    && let Some(&idx) = filtered.get(cur)
-                {
-                    return Ok(Some(infos[idx].path.clone()));
-                }
-            }
-            KeyCode::Up => move_selection(&mut state, -1, filtered.len()),
-            KeyCode::Down => move_selection(&mut state, 1, filtered.len()),
-            KeyCode::PageUp => move_selection(&mut state, -10, filtered.len()),
-            KeyCode::PageDown => move_selection(&mut state, 10, filtered.len()),
-            KeyCode::Home => {
-                if filtered.is_empty() {
-                    state.select(None);
-                } else {
-                    state.select(Some(0));
-                }
-            }
-            KeyCode::End => {
-                if filtered.is_empty() {
-                    state.select(None);
-                } else {
-                    state.select(Some(filtered.len() - 1));
-                }
-            }
-            KeyCode::Backspace => {
-                filter.pop();
-            }
-            _ => {}
+        match handle_key(&mut app, key) {
+            Action::None => {}
+            Action::Quit => return Ok(None),
+            Action::Select(path) => return Ok(Some(path)),
         }
     }
 }
@@ -274,13 +330,7 @@ fn move_selection(state: &mut TableState, delta: i32, len: usize) {
     state.select(Some(next.min(len - 1)));
 }
 
-fn draw(
-    f: &mut ratatui::Frame,
-    infos: &[RepoInfo],
-    filtered: &[usize],
-    filter: &str,
-    state: &mut TableState,
-) {
+fn draw(f: &mut ratatui::Frame, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -290,11 +340,11 @@ fn draw(
         ])
         .split(f.area());
 
-    let counter = format!("{}/{}", filtered.len(), infos.len());
+    let counter = format!("{}/{}", app.filtered.len(), app.infos.len());
     let filter_line = Paragraph::new(Line::from(vec![
         Span::styled(" filter: ", Style::default().fg(Color::DarkGray)),
         Span::styled(
-            filter,
+            app.filter.as_str(),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
@@ -316,7 +366,11 @@ fn draw(
             .add_modifier(Modifier::BOLD),
     );
 
-    let rows: Vec<Row> = filtered.iter().map(|&i| build_row(&infos[i])).collect();
+    let rows: Vec<Row> = app
+        .filtered
+        .iter()
+        .map(|&i| build_row(&app.infos[i]))
+        .collect();
 
     let table = Table::new(
         rows,
@@ -341,7 +395,7 @@ fn draw(
             .borders(Borders::TOP)
             .border_style(Style::default().fg(Color::DarkGray)),
     );
-    f.render_stateful_widget(table, chunks[1], state);
+    f.render_stateful_widget(table, chunks[1], &mut app.table_state);
 
     let hint = Paragraph::new(Line::from(vec![
         Span::raw(" "),
@@ -364,11 +418,11 @@ fn draw(
 
 fn build_row(info: &RepoInfo) -> Row<'static> {
     Row::new(vec![
-        Cell::from(info.name.clone()),
-        Cell::from(info.org.clone()).style(Style::default().fg(Color::Blue)),
-        Cell::from(info.branch.clone()).style(Style::default().fg(Color::Magenta)),
-        Cell::from(info.author.clone()).style(Style::default().fg(Color::Gray)),
-        Cell::from(info.sha.clone()).style(Style::default().fg(Color::DarkGray)),
+        Cell::from(sanitize(&info.name).into_owned()),
+        Cell::from(sanitize(&info.org).into_owned()).style(Style::default().fg(Color::Blue)),
+        Cell::from(sanitize(&info.branch).into_owned()).style(Style::default().fg(Color::Magenta)),
+        Cell::from(sanitize(&info.author).into_owned()).style(Style::default().fg(Color::Gray)),
+        Cell::from(sanitize(&info.sha).into_owned()).style(Style::default().fg(Color::DarkGray)),
         Cell::from(status_line(info)),
     ])
 }
@@ -406,6 +460,44 @@ fn status_line(info: &RepoInfo) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::backend::TestBackend;
+
+    const EXPECTED_80X12: &[&str] = &[
+        " filter: ▏  3/3",
+        "────────────────────────────────────────────────────────────────────────────────",
+        "  REPO              ORG         BRANCH       AUTHOR        SHA      STATUS",
+        "▶ api-gateway       acme        main         Ada           abc1234  2 changed ↑1",
+        "  billing-svc       acme        feat/x       Bob           abc1234  clean ↓3",
+        "  broken            -           (error)      -             -        -",
+        "",
+        "",
+        "",
+        "",
+        "────────────────────────────────────────────────────────────────────────────────",
+        " ↑↓ move   type filter   enter cd   esc quit",
+    ];
+    const EXPECTED_120X20: &[&str] = &[
+        " filter: ▏  3/3",
+        "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "  REPO                         ORG               BRANCH                 AUTHOR              SHA      STATUS",
+        "▶ api-gateway                  acme              main                   Ada                 abc1234  2 changed ↑1",
+        "  billing-svc                  acme              feat/x                 Bob                 abc1234  clean ↓3",
+        "  broken                       -                 (error)                -                   -        -",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        " ↑↓ move   type filter   enter cd   esc quit",
+    ];
 
     fn ri(name: &str, org: &str, branch: &str, author: &str) -> RepoInfo {
         RepoInfo {
@@ -514,5 +606,250 @@ mod tests {
         // Terminal too short to fit our ideal — cap to term_h - 1.
         let h = picker_height(8, 20);
         assert_eq!(h, 7);
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn type_str(app: &mut App, s: &str) {
+        for c in s.chars() {
+            assert_eq!(handle_key(app, key(KeyCode::Char(c))), Action::None);
+        }
+    }
+
+    fn sample() -> Vec<RepoInfo> {
+        vec![
+            ri("api-gateway", "acme", "main", "Ada"),
+            ri("billing-svc", "acme", "feat/x", "Bob"),
+            ri("website", "personal", "main", "Cy"),
+        ]
+    }
+
+    fn sel(app: &App) -> Option<usize> {
+        app.table_state.selected()
+    }
+
+    #[test]
+    fn up_down_move_and_clamp() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        handle_key(&mut app, key(KeyCode::Up));
+        assert_eq!(sel(&app), Some(0));
+        handle_key(&mut app, key(KeyCode::Down));
+        assert_eq!(sel(&app), Some(1));
+        handle_key(&mut app, key(KeyCode::Down));
+        handle_key(&mut app, key(KeyCode::Down));
+        assert_eq!(sel(&app), Some(2));
+        handle_key(&mut app, key(KeyCode::Up));
+        assert_eq!(sel(&app), Some(1));
+    }
+
+    #[test]
+    fn page_keys_jump_ten_and_clamp() {
+        let infos: Vec<RepoInfo> = (0..25)
+            .map(|i| ri(&format!("r{i:02}"), "o", "main", "-"))
+            .collect();
+        let mut app = App::new(&infos);
+        handle_key(&mut app, key(KeyCode::PageDown));
+        assert_eq!(sel(&app), Some(10));
+        handle_key(&mut app, key(KeyCode::PageDown));
+        handle_key(&mut app, key(KeyCode::PageDown));
+        assert_eq!(sel(&app), Some(24));
+        handle_key(&mut app, key(KeyCode::PageUp));
+        assert_eq!(sel(&app), Some(14));
+        handle_key(&mut app, key(KeyCode::PageUp));
+        handle_key(&mut app, key(KeyCode::PageUp));
+        assert_eq!(sel(&app), Some(0));
+    }
+
+    #[test]
+    fn home_and_end_jump() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        handle_key(&mut app, key(KeyCode::End));
+        assert_eq!(sel(&app), Some(2));
+        handle_key(&mut app, key(KeyCode::Home));
+        assert_eq!(sel(&app), Some(0));
+    }
+
+    #[test]
+    fn home_and_end_on_empty_list_select_nothing() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        type_str(&mut app, "zzzz");
+        assert!(app.filtered.is_empty());
+        handle_key(&mut app, key(KeyCode::Home));
+        assert_eq!(sel(&app), None);
+        handle_key(&mut app, key(KeyCode::End));
+        assert_eq!(sel(&app), None);
+    }
+
+    #[test]
+    fn enter_returns_first_row_path() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::Select(PathBuf::from("/tmp/api-gateway"))
+        );
+    }
+
+    #[test]
+    fn enter_on_second_filtered_row_returns_its_path() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        type_str(&mut app, "a"); // matches api-gateway, acme (billing), personal...
+        // Narrow to the two "main"-ish/acme rows deterministically.
+        let expected: Vec<usize> = app.filtered.clone();
+        assert!(expected.len() >= 2);
+        handle_key(&mut app, key(KeyCode::Down));
+        assert_eq!(sel(&app), Some(1));
+        let want = infos[expected[1]].path.clone();
+        assert_ne!(want, infos[0].path);
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::Select(want)
+        );
+    }
+
+    #[test]
+    fn enter_after_filter_skips_non_matching_rows() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        type_str(&mut app, "web");
+        assert_eq!(app.filtered, vec![2]);
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter)),
+            Action::Select(PathBuf::from("/tmp/website"))
+        );
+    }
+
+    #[test]
+    fn enter_with_empty_filtered_list_is_none() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        type_str(&mut app, "zzzz");
+        assert_eq!(handle_key(&mut app, key(KeyCode::Enter)), Action::None);
+    }
+
+    #[test]
+    fn esc_and_ctrl_c_quit() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        assert_eq!(handle_key(&mut app, key(KeyCode::Esc)), Action::Quit);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut app, ctrl_c), Action::Quit);
+    }
+
+    #[test]
+    fn ctrl_u_does_not_change_filter() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        type_str(&mut app, "ab");
+        let ctrl_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(handle_key(&mut app, ctrl_u), Action::None);
+        assert_eq!(app.filter, "ab");
+    }
+
+    #[test]
+    fn typing_narrows_and_keeps_selection_in_range() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        handle_key(&mut app, key(KeyCode::End));
+        assert_eq!(sel(&app), Some(2));
+        type_str(&mut app, "bill");
+        assert_eq!(app.filtered, vec![1]);
+        assert_eq!(sel(&app), Some(0));
+    }
+
+    #[test]
+    fn backspace_widens_filter() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        type_str(&mut app, "bill");
+        assert_eq!(app.filtered.len(), 1);
+        for _ in 0..4 {
+            handle_key(&mut app, key(KeyCode::Backspace));
+        }
+        assert_eq!(app.filter, "");
+        assert_eq!(app.filtered, vec![0, 1, 2]);
+        // Backspace on an empty filter is a no-op.
+        handle_key(&mut app, key(KeyCode::Backspace));
+        assert_eq!(app.filtered.len(), 3);
+    }
+
+    #[test]
+    fn typing_to_empty_then_backspace_restores_selection() {
+        let infos = sample();
+        let mut app = App::new(&infos);
+        type_str(&mut app, "zzzz");
+        assert_eq!(sel(&app), None);
+        for _ in 0..4 {
+            handle_key(&mut app, key(KeyCode::Backspace));
+        }
+        assert_eq!(sel(&app), Some(0));
+    }
+
+    fn render(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn fixed() -> Vec<RepoInfo> {
+        let mut a = ri("api-gateway", "acme", "main", "Ada");
+        a.dirty = 2;
+        a.ahead = 1;
+        let mut b = ri("billing-svc", "acme", "feat/x", "Bob");
+        b.behind = 3;
+        let mut c = ri("broken", "-", "(error)", "-");
+        c.sha = "-".into();
+        c.status_ok = false;
+        vec![a, b, c]
+    }
+
+    #[test]
+    fn render_80x12() {
+        let infos = fixed();
+        let mut app = App::new(&infos);
+        let got = render(&mut app, 80, 12).join("\n");
+        let want = EXPECTED_80X12.join("\n");
+        assert_eq!(got, want, "actual:\n{got}");
+    }
+
+    #[test]
+    fn render_120x20() {
+        let infos = fixed();
+        let mut app = App::new(&infos);
+        let got = render(&mut app, 120, 20).join("\n");
+        let want = EXPECTED_120X20.join("\n");
+        assert_eq!(got, want, "actual:\n{got}");
+    }
+
+    #[test]
+    fn render_sanitizes_repo_derived_cells() {
+        let infos = vec![ri(
+            "ev\u{202e}il\u{200b}x",
+            "o\u{202e}rg",
+            "br\u{200b}anch",
+            "au\u{202e}thor",
+        )];
+        let mut app = App::new(&infos);
+        let out = render(&mut app, 120, 8).join("\n");
+        assert!(out.contains("ev\u{fffd}il\u{fffd}x"), "{out}");
+        assert!(out.contains("o\u{fffd}rg"), "{out}");
+        assert!(out.contains("br\u{fffd}anch"), "{out}");
+        assert!(out.contains("au\u{fffd}thor"), "{out}");
+        assert!(!out.contains('\u{202e}') && !out.contains('\u{200b}'));
     }
 }
