@@ -284,7 +284,7 @@ fn adv_markers_inline_in_other_text() {
 
 #[test]
 fn adv_crlf() {
-    let input = format!("a\r\n{S}\r\nold\r\n{E}\r\nz\r\n");
+    let input = format!("a\r\n{S}\r\nOLD-BLOCK-BODY\r\n{E}\r\nz\r\n");
     let t = tempfile::tempdir().unwrap();
     let rc = t.path().join(".bashrc");
     fs::write(&rc, &input).unwrap();
@@ -294,7 +294,7 @@ fn adv_crlf() {
     assert!(out.starts_with("a"));
     assert!(out.contains("z"));
     assert_eq!(count(&out, S), 1);
-    assert!(!out.contains("old"));
+    assert!(!out.contains("OLD-BLOCK-BODY"));
 }
 
 #[test]

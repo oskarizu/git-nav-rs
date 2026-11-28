@@ -22,9 +22,9 @@ cargo test --locked
 ## Toolchain
 
 - MSRV target is 1.88 (floor set by ratatui 0.30.2), set in 0.2.3 (planned, task 1.9). Today `Cargo.toml` and the README still say 1.85.
-- A CI msrv job enforces it (planned, task 1.7).
-- CI should pin the stable toolchain explicitly, bumped manually each quarter (planned, task 1.7). Today CI uses the floating `dtolnay/rust-toolchain@stable`.
-- When bumping MSRV or the pinned stable, keep `rust-version` in `Cargo.toml`, the README and the CI msrv job in sync (the msrv job arrives in task 1.7).
+- The CI `msrv` job (`cargo check --locked --all-targets` on 1.88.0) enforces it.
+- CI pins the stable toolchain explicitly (currently 1.97.1, in `.github/workflows/ci.yml`), bumped manually each quarter. Actions are pinned to full commit SHAs.
+- When bumping MSRV or the pinned stable, keep `rust-version` in `Cargo.toml`, the README and the CI msrv job in sync.
 
 ## Invariants
 
