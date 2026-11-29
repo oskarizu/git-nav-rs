@@ -79,3 +79,16 @@ do not run filter drivers either.
   classify checkouts (directory walk, `stat`, reading `.git` and `commondir`)
   have none. A hung network mount (NFS, SMB, sshfs) under the root can stall
   the scan. Keep such mounts out of the root, or lower `max_depth`.
+- **The `gnav` wrapper trusts `PATH`.** Since 0.4.1, when the first
+  `git-nav` on `PATH` is the binary that generated the wrapper, the wrapper
+  calls `command git-nav`, and the shell looks it up on `PATH` every time
+  `gnav` runs. Anything that later puts another `git-nav` earlier on `PATH`
+  (an old install, a project `bin/` added by direnv, a virtualenv) runs
+  instead. That is the same trust `gnav` already places in `PATH` for `git`.
+  If a relative or empty `PATH` entry (such as `.`) comes before `git-nav`,
+  the wrapper keeps the absolute path, so a `git-nav` in the current
+  directory can't take over; relative `PATH` entries are unsafe in general.
+  To pin the absolute path anyway, generate the wrapper with `git-nav` off
+  `PATH`, for example
+  `eval "$(PATH=/usr/bin:/bin ~/.cargo/bin/git-nav --init zsh)"` (adjust
+  the path and shell); re-run it after the binary moves.

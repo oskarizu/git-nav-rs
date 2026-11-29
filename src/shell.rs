@@ -38,18 +38,30 @@ pub fn init_snippet_for(shell: &str, exe: &Path) -> crate::Result<String> {
 /// executable `git-nav` on `path_env` is the same file as `exe` (so the
 /// wrapper survives the binary moving, e.g. `brew upgrade`), otherwise the
 /// quoted absolute `exe`. `command` bypasses an alias or function of the
-/// same name. Only the first hit counts, like `command -v`; empty and
-/// relative `PATH` entries are skipped; any canonicalize failure falls back
-/// to the absolute path.
+/// same name.
+///
+/// `PATH` is walked in order. The shell searches an empty or relative entry
+/// (such as `.`) relative to the current directory at run time, so if one
+/// appears before the first absolute directory holding an executable
+/// `git-nav`, a `git-nav` in the current directory could take over and the
+/// absolute path is kept. Such entries after the hit are harmless. Any
+/// canonicalize failure also falls back to the absolute path.
 fn exe_word(fish: bool, exe: &Path, path_env: Option<&OsStr>) -> String {
     let absolute = || quote_exe(exe, fish);
     let Some(path_env) = path_env else {
         return absolute();
     };
-    let first = env::split_paths(path_env)
-        .filter(|d| d.is_absolute())
-        .map(|d| d.join("git-nav"))
-        .find(|c| is_executable_file(c));
+    let mut first = None;
+    for dir in env::split_paths(path_env) {
+        if !dir.is_absolute() {
+            return absolute();
+        }
+        let candidate = dir.join("git-nav");
+        if is_executable_file(&candidate) {
+            first = Some(candidate);
+            break;
+        }
+    }
     let same = first
         .and_then(|hit| Some((fs::canonicalize(hit).ok()?, fs::canonicalize(exe).ok()?)))
         .is_some_and(|(a, b)| a == b);
@@ -445,13 +457,31 @@ mod tests {
         let want = quote_exe(&real, true);
         assert_eq!(exe_word(true, &real, Some(&path)), want);
         assert_eq!(exe_word(true, &real, None), want);
-        // Relative and empty entries are ignored.
+        // Only relative and empty entries.
         let path = env::join_paths(["", "a", "."]).unwrap();
         assert_eq!(exe_word(true, &real, Some(&path)), want);
         // Canonicalize failure (exe no longer exists).
         let gone = t.path().join("gone/git-nav");
         let path = env::join_paths([t.path().join("a")]).unwrap();
         assert_eq!(exe_word(false, &gone, Some(&path)), quote_exe(&gone, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exe_word_relative_entry_before_hit_keeps_absolute() {
+        let t = tempfile::tempdir().unwrap();
+        let real = make_exe(&t.path().join("a"), 0o755);
+        let dir = t.path().join("a");
+        let want = quote_exe(&real, false);
+        for lead in ["", ".", "rel"] {
+            let path = env::join_paths([Path::new(lead), dir.as_path()]).unwrap();
+            assert_eq!(exe_word(false, &real, Some(&path)), want, "lead {lead:?}");
+        }
+        // After the hit, a relative or empty entry does not matter.
+        let path = env::join_paths([dir.as_path(), Path::new(".")]).unwrap();
+        assert_eq!(exe_word(false, &real, Some(&path)), "command git-nav");
+        let path = env::join_paths([dir.as_path(), Path::new("")]).unwrap();
+        assert_eq!(exe_word(false, &real, Some(&path)), "command git-nav");
     }
 
     #[cfg(unix)]
