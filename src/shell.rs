@@ -437,6 +437,27 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn exe_word_is_bare_for_relative_symlink_into_cellar() {
+        // Homebrew layout: bin/git-nav -> ../Cellar/git-nav/0.4.1/bin/git-nav
+        let t = tempfile::tempdir().unwrap();
+        let real = make_exe(&t.path().join("Cellar/git-nav/0.4.1/bin"), 0o755);
+        let bin = t.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink("../Cellar/git-nav/0.4.1/bin/git-nav", bin.join("git-nav"))
+            .unwrap();
+        let path = env::join_paths([&bin]).unwrap();
+        for fish in [false, true] {
+            assert_eq!(exe_word(fish, &real, Some(&path)), "command git-nav");
+            // current_exe may also be the link itself (macOS).
+            assert_eq!(
+                exe_word(fish, &bin.join("git-nav"), Some(&path)),
+                "command git-nav"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn exe_word_is_absolute_when_another_file_wins() {
         let t = tempfile::tempdir().unwrap();
         let real = make_exe(&t.path().join("a"), 0o755);

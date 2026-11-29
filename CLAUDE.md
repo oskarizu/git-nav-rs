@@ -49,6 +49,7 @@ Releases run through `/release` (`.claude/skills/release/SKILL.md`, ADR 0002).
 
 - The hardener reviews every release and the user gives two explicit yeses (action list A, then the `crates-io` approval).
 - Tag push, then an attested immutable GitHub release, then the `crates-io` environment gate, then the `publish-crate` job via crates.io Trusted Publishing.
+- Step 6b bumps the Homebrew formula in the tap clone (`~/projects/dev/oskarizu/homebrew-tap`, ADR 0003) and its PR is part of list B.
 - No local tokens exist; local `cargo publish` is not used.
 - Verify a download with `gh attestation verify <tarball> --repo oskarizu/git-nav-rs`.
 
