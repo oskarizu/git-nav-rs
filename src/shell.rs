@@ -82,13 +82,14 @@ fn snippet_with_word(shell: &str, exe: &str) -> crate::Result<String> {
             return
     end
     # fish splits substitution output on newlines; rejoin so a path that
-    # contains one stays a single word. `set` keeps the command's status.
+    # contains one stays a single word (`string collect` stops the outer
+    # substitution splitting it again). `set` keeps the command's status.
     set -l out ({exe} $argv)
     set -l st $status
     if test $st -ne 0
         return $st
     end
-    set -l dest (string join -- \n $out)
+    set -l dest (string join -- \n $out | string collect)
     if test -n "$dest"
         cd "$dest"
     end
