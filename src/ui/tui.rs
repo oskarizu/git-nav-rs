@@ -462,10 +462,12 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
             .add_modifier(Modifier::BOLD),
     );
 
+    let selected = app.table_state.selected();
     let rows: Vec<Row> = app
         .filtered
         .iter()
-        .map(|row| build_row(row, app.groups))
+        .enumerate()
+        .map(|(i, row)| build_row(row, app.groups, selected == Some(i)))
         .collect();
 
     let table = Table::new(
@@ -522,7 +524,14 @@ fn draw(f: &mut ratatui::Frame, app: &mut App) {
     f.render_widget(hint, chunks[2]);
 }
 
-fn build_row(row: &VisibleRow, groups: &[GroupInfo]) -> Row<'static> {
+fn build_row(row: &VisibleRow, groups: &[GroupInfo], selected: bool) -> Row<'static> {
+    // Cell styles win over the row highlight, so dark grey would vanish on
+    // the dark grey highlight background.
+    let sha_fg = if selected {
+        Color::Gray
+    } else {
+        Color::DarkGray
+    };
     let info = row.info(groups);
     let repo = Cell::from(sanitize(&row.label(groups)).into_owned());
     let built = Row::new(vec![
@@ -530,7 +539,7 @@ fn build_row(row: &VisibleRow, groups: &[GroupInfo]) -> Row<'static> {
         Cell::from(sanitize(&info.org).into_owned()).style(Style::default().fg(Color::Blue)),
         Cell::from(sanitize(&info.branch).into_owned()).style(Style::default().fg(Color::Magenta)),
         Cell::from(sanitize(&info.author).into_owned()).style(Style::default().fg(Color::Gray)),
-        Cell::from(sanitize(&info.sha).into_owned()).style(Style::default().fg(Color::DarkGray)),
+        Cell::from(sanitize(&info.sha).into_owned()).style(Style::default().fg(sha_fg)),
         Cell::from(status_line(info)),
     ]);
     if row.dimmed {
@@ -1205,6 +1214,26 @@ mod tests {
         assert!(dim_at(20, 3));
         assert!(!dim_at(4, 4));
         assert!(!dim_at(20, 4));
+    }
+
+    #[test]
+    fn selected_row_sha_is_readable_on_highlight() {
+        let groups = filter_tree();
+        let mut app = App::new(&groups);
+        let mut terminal = Terminal::new(TestBackend::new(100, 9)).unwrap();
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let sha = &groups[0].main.sha;
+        assert!(!sha.is_empty());
+        let row = |y: u16| -> String { (0..100).map(|x| buf[(x, y)].symbol()).collect() };
+        // First data row is selected; find the SHA column on it and on another row.
+        let y_sel = u16::try_from(app.table_state.selected().unwrap()).unwrap() + 3;
+        let x = u16::try_from(row(y_sel).find(sha.as_str()).unwrap()).unwrap();
+        let cell = &buf[(x, y_sel)];
+        assert_eq!(cell.bg, Color::DarkGray);
+        assert_ne!(cell.fg, Color::DarkGray);
+        let y_other = y_sel + 1;
+        assert_eq!(buf[(x, y_other)].fg, Color::DarkGray);
     }
 
     fn first_group_row(app: &App) -> usize {

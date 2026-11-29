@@ -44,15 +44,28 @@ pub enum CheckoutKind {
     Other { git_dir: PathBuf },
 }
 
+/// Whether `path`, following symlinks, is a regular file. Never opens it.
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
 /// Read up to [`SMALL_FILE_LIMIT`] bytes of the regular file at `path`.
 ///
-/// Opened with `O_NONBLOCK` so a FIFO cannot block the scan, then the open
-/// handle is checked to be a regular file (no stat/open race). Symlinks are
-/// followed on purpose: a symlinked `.git` file or `commondir` works today.
+/// Three layers, so a hostile repo cannot make us touch a device or hang:
+/// 1. `metadata` (follows symlinks, as symlinked gitfiles are legitimate)
+///    rejects non-regular files before any `open`, since opening some
+///    devices has side effects (e.g. DTR on a serial line).
+/// 2. `O_NONBLOCK` keeps a FIFO swapped in after the check from blocking,
+///    and `O_NOCTTY` stops a tty from becoming our controlling terminal.
+/// 3. The open handle is checked again to be a regular file, which covers
+///    the race between the check and the open.
 pub(crate) fn read_small(path: &Path) -> Option<Vec<u8>> {
+    if !is_regular_file(path) {
+        return None;
+    }
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
@@ -183,6 +196,46 @@ mod tests {
     fn touch(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "").unwrap();
+    }
+
+    #[test]
+    fn is_regular_file_rejects_non_regular_without_opening() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let file = root.join("f");
+        fs::write(&file, "x").unwrap();
+        let fifo = root.join("fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let dev_link = root.join("dev");
+        std::os::unix::fs::symlink("/dev/null", &dev_link).unwrap();
+
+        assert!(is_regular_file(&file));
+        assert!(is_regular_file(&link));
+        assert!(!is_regular_file(Path::new("/dev/null")));
+        assert!(!is_regular_file(&dev_link));
+        assert!(!is_regular_file(&fifo));
+        assert!(!is_regular_file(root));
+        assert!(!is_regular_file(&root.join("missing")));
+        assert_eq!(read_small(&dev_link), None);
+        assert_eq!(read_small(&fifo), None);
+        assert_eq!(read_small(&link), Some(b"x".to_vec()));
+    }
+
+    #[test]
+    fn dot_git_symlinked_to_dev_null_is_other() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("evil");
+        fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("/dev/null", dir.join(".git")).unwrap();
+        assert!(matches!(kind_of(&dir), CheckoutKind::Other { .. }));
     }
 
     #[test]

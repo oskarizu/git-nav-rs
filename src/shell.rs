@@ -3,6 +3,7 @@
 
 use anyhow::Context;
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,14 +24,55 @@ fn validate_shell(shell: &str) -> crate::Result<()> {
 
 pub fn init_snippet(shell: &str) -> crate::Result<String> {
     let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("git-nav"));
-    init_snippet_for(shell, &exe)
+    let word = exe_word(shell == "fish", &exe, env::var_os("PATH").as_deref());
+    snippet_with_word(shell, &word)
 }
 
 /// Build the wrapper snippet for `shell` with `exe` as the quoted executable.
 pub fn init_snippet_for(shell: &str, exe: &Path) -> crate::Result<String> {
     validate_shell(shell)?;
-    let fish = shell == "fish";
-    let exe = quote_exe(exe, fish);
+    snippet_with_word(shell, &quote_exe(exe, shell == "fish"))
+}
+
+/// The command word the snippet runs: `command git-nav` when the first
+/// executable `git-nav` on `path_env` is the same file as `exe` (so the
+/// wrapper survives the binary moving, e.g. `brew upgrade`), otherwise the
+/// quoted absolute `exe`. `command` bypasses an alias or function of the
+/// same name. Only the first hit counts, like `command -v`; empty and
+/// relative `PATH` entries are skipped; any canonicalize failure falls back
+/// to the absolute path.
+fn exe_word(fish: bool, exe: &Path, path_env: Option<&OsStr>) -> String {
+    let absolute = || quote_exe(exe, fish);
+    let Some(path_env) = path_env else {
+        return absolute();
+    };
+    let first = env::split_paths(path_env)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join("git-nav"))
+        .find(|c| is_executable_file(c));
+    let same = first
+        .and_then(|hit| Some((fs::canonicalize(hit).ok()?, fs::canonicalize(exe).ok()?)))
+        .is_some_and(|(a, b)| a == b);
+    if same {
+        "command git-nav".to_string()
+    } else {
+        absolute()
+    }
+}
+
+#[cfg(unix)]
+fn is_executable_file(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(p: &Path) -> bool {
+    fs::metadata(p).is_ok_and(|m| m.is_file())
+}
+
+fn snippet_with_word(shell: &str, exe: &str) -> crate::Result<String> {
+    validate_shell(shell)?;
     Ok(match shell {
         "fish" => format!(
             r#"function gnav
@@ -39,9 +81,16 @@ pub fn init_snippet_for(shell: &str, exe: &Path) -> crate::Result<String> {
             {exe} $argv
             return
     end
-    set -l dest ({exe} $argv)
+    # fish splits substitution output on newlines; rejoin so a path that
+    # contains one stays a single word. `set` keeps the command's status.
+    set -l out ({exe} $argv)
+    set -l st $status
+    if test $st -ne 0
+        return $st
+    end
+    set -l dest (string join -- \n $out)
     if test -n "$dest"
-        cd $dest
+        cd "$dest"
     end
 end
 "#
@@ -346,6 +395,87 @@ mod tests {
             let q = quote_exe(Path::new(WEIRD), fish);
             assert!(s.contains(&format!("{q} ")), "{shell}:\n{s}");
             assert!(!s.replace(&q, "").contains("git-nav"), "{shell}:\n{s}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn make_exe(dir: &Path, mode: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(dir).unwrap();
+        let exe = dir.join("git-nav");
+        fs::write(&exe, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(mode)).unwrap();
+        exe
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exe_word_is_bare_for_same_file_via_symlink() {
+        let t = tempfile::tempdir().unwrap();
+        let real = make_exe(&t.path().join("Cellar/1.0/bin"), 0o755);
+        let bin = t.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink(&real, bin.join("git-nav")).unwrap();
+        let path = env::join_paths([&bin]).unwrap();
+        for fish in [false, true] {
+            assert_eq!(exe_word(fish, &real, Some(&path)), "command git-nav");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exe_word_is_absolute_when_another_file_wins() {
+        let t = tempfile::tempdir().unwrap();
+        let real = make_exe(&t.path().join("a"), 0o755);
+        make_exe(&t.path().join("b"), 0o755);
+        // The first hit is a different file, even though `a` is also on PATH.
+        let path = env::join_paths([t.path().join("b"), t.path().join("a")]).unwrap();
+        assert_eq!(exe_word(false, &real, Some(&path)), quote_exe(&real, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exe_word_is_absolute_when_not_on_path() {
+        let t = tempfile::tempdir().unwrap();
+        let real = make_exe(&t.path().join("a"), 0o755);
+        let empty = t.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        let path = env::join_paths([&empty]).unwrap();
+        let want = quote_exe(&real, true);
+        assert_eq!(exe_word(true, &real, Some(&path)), want);
+        assert_eq!(exe_word(true, &real, None), want);
+        // Relative and empty entries are ignored.
+        let path = env::join_paths(["", "a", "."]).unwrap();
+        assert_eq!(exe_word(true, &real, Some(&path)), want);
+        // Canonicalize failure (exe no longer exists).
+        let gone = t.path().join("gone/git-nav");
+        let path = env::join_paths([t.path().join("a")]).unwrap();
+        assert_eq!(exe_word(false, &gone, Some(&path)), quote_exe(&gone, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exe_word_skips_non_executable_hit() {
+        let t = tempfile::tempdir().unwrap();
+        make_exe(&t.path().join("a"), 0o644);
+        let real = make_exe(&t.path().join("b"), 0o755);
+        let path = env::join_paths([t.path().join("a"), t.path().join("b")]).unwrap();
+        assert_eq!(exe_word(false, &real, Some(&path)), "command git-nav");
+    }
+
+    #[test]
+    fn bare_word_snippets_use_command_builtin() {
+        for shell in ["bash", "zsh", "fish"] {
+            let s = snippet_with_word(shell, "command git-nav").unwrap();
+            assert!(s.contains("command git-nav "), "{shell}:\n{s}");
+            if have(shell) {
+                let flag = if shell == "fish" {
+                    "--no-execute"
+                } else {
+                    "-n"
+                };
+                syntax_check(shell, flag, &s);
+            }
         }
     }
 

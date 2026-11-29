@@ -59,3 +59,23 @@ dirty or ahead/behind info (STATUS shows `-`). Branch and short sha are read
 with `git symbolic-ref` and `git rev-parse`, which do not touch the index or
 worktree; the author (`git log -1`) and org (`git remote get-url`) calls
 do not run filter drivers either.
+
+### Other known limits
+
+- **Grouping can reach outside the root.** A checkout under the root names
+  its repository through `.git` (a `gitdir:` file) and that git dir's
+  `commondir`. `gnav` groups by the repository these point to, so a checkout
+  under the root can make a real repository *outside* the root appear in the
+  list. `gnav` then runs its hardened, read-only `git` calls there. The target
+  has to be an actual git repository you can read; device nodes and FIFOs are
+  never opened (since 0.4.1).
+- **Races with a hostile local writer.** The scanner checks a file is regular
+  both before opening it and on the open handle, and reads at most 4 KiB with
+  `O_NONBLOCK`. Someone who can write under the root *while* a scan runs can
+  still swap files between `gnav`'s checks and `git`'s own reads. Don't scan
+  trees that other local users can write to.
+- **No timeout on stalled filesystems.** Every `git` call has a timeout
+  (`git_timeout_secs`, default 5 s). The filesystem calls that find and
+  classify checkouts (directory walk, `stat`, reading `.git` and `commondir`)
+  have none. A hung network mount (NFS, SMB, sshfs) under the root can stall
+  the scan. Keep such mounts out of the root, or lower `max_depth`.
