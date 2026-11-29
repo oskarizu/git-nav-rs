@@ -66,6 +66,11 @@ is the running binary (so it survives `brew upgrade` moving the binary).
 Otherwise it bakes the absolute path of the binary that generated it;
 re-run `--install-shell` if you move that binary.
 
+Calling it by name means `PATH` is looked up each time you run `gnav`, so
+it trusts `PATH` the same way `git` itself does. See
+[SECURITY.md](SECURITY.md#other-known-limits) for the details and how to
+pin the absolute path instead.
+
 ## Why the shell wrapper?
 
 A child process can't change its parent shell's directory. `git-nav`

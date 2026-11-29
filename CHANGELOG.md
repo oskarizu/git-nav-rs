@@ -12,8 +12,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - The `gnav` function calls `git-nav` by name (`command git-nav`) when the
   first `git-nav` on `PATH` is this binary, so it keeps working after the
   binary moves (for example `brew upgrade`). Otherwise it still bakes the
-  quoted absolute path. Re-run `--install-shell`, or reload the `--init` line,
-  to pick it up.
+  quoted absolute path. It keeps the absolute path if a relative or empty
+  `PATH` entry (such as `.`) comes before that `git-nav`, so a `git-nav` in
+  the current directory can't take over. Re-run `--install-shell`, or
+  reload the `--init` line, to pick it up.
 
 ### Fixed
 
