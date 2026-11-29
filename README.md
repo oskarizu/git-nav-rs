@@ -20,9 +20,17 @@ bottom of your terminal (like fzf) — no fullscreen takeover.
 
 ## Install
 
-Requires Rust ≥ 1.88.
+With Homebrew (macOS and Linux, prebuilt binary):
 
-From crates.io:
+```sh
+brew install oskarizu/tap/git-nav
+```
+
+On Linux the binary needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+,
+Fedora 36+). On older systems such as RHEL 9 or Debian 11, use
+`cargo install --locked git-nav` instead.
+
+Building from source requires Rust ≥ 1.88. From crates.io:
 
 ```sh
 cargo install --locked git-nav
@@ -63,6 +71,7 @@ B re-evaluates it fresh on every shell start (sub-millisecond either way).
 
 The wrapper calls `git-nav` by name when the first `git-nav` on your `PATH`
 is the running binary (so it survives `brew upgrade` moving the binary).
+Both options above keep working after `brew upgrade` for that reason.
 Otherwise it bakes the absolute path of the binary that generated it;
 re-run `--install-shell` if you move that binary.
 

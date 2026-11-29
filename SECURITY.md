@@ -60,6 +60,16 @@ with `git symbolic-ref` and `git rev-parse`, which do not touch the index or
 worktree; the author (`git log -1`) and org (`git remote get-url`) calls
 do not run filter drivers either.
 
+### Homebrew
+
+The Homebrew formula (`oskarizu/homebrew-tap`) pins the exact URLs and
+sha256 values of the attested release tarballs. Each bump is verified with
+`gh attestation verify` (signer workflow, source ref, no self-hosted
+runners) before it is proposed, and the tap's CI verifies it again. Homebrew
+itself only checks the sha256, so the reviewed and merged formula is the
+trust gate. To check a release download yourself, run
+`gh attestation verify <tarball> --repo oskarizu/git-nav-rs`.
+
 ### Other known limits
 
 - **Grouping can reach outside the root.** A checkout under the root names

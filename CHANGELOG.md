@@ -7,6 +7,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- Homebrew tap: `brew install oskarizu/tap/git-nav` installs the prebuilt,
+  attested release binary (macOS arm64 and Intel, Linux x86_64 and arm64;
+  Linux needs glibc 2.35 or newer).
+
+### Changed
+
+- The README lists Homebrew first under Install.
+
 ## [0.4.1] - 2026-11-29
 
 ### Changed
