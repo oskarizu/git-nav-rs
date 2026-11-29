@@ -43,7 +43,7 @@ cargo install --locked --path .
 Then wire up the shell function so `cd` actually happens — pick one:
 
 **Option A — automatic**, appends the wrapper to your rc file (idempotent,
-re-run any time to refresh the baked-in path):
+re-run any time to refresh the wrapper):
 
 ```sh
 git-nav --install-shell
@@ -58,8 +58,13 @@ gnav
 eval "$(git-nav --init zsh)"    # or bash / fish
 ```
 
-Both produce the exact same wrapper. A writes it to disk once, B
-re-evaluates it fresh on every shell start (sub-millisecond either way).
+Both produce the same wrapper for the same `PATH`. A writes it to disk once,
+B re-evaluates it fresh on every shell start (sub-millisecond either way).
+
+The wrapper calls `git-nav` by name when the first `git-nav` on your `PATH`
+is the running binary (so it survives `brew upgrade` moving the binary).
+Otherwise it bakes the absolute path of the binary that generated it;
+re-run `--install-shell` if you move that binary.
 
 ## Why the shell wrapper?
 

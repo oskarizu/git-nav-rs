@@ -24,7 +24,8 @@ Run these yourself; abort on the first failure.
 
 1. `git fetch origin`. The working tree must be clean.
 2. Be on `main` and equal to `origin/main`. All work going into the release must already be merged to `main` (through its own approved PR) with its CHANGELOG entries under `[Unreleased]`. If not, stop and say what is missing.
-3. Latest CI on main succeeded for both workflows: `gh run list --workflow ci.yml --branch main --limit 1 --json conclusion,headSha`, and the same for `audit.yml`. `headSha` must match `origin/main`, `conclusion` must be `success`.
+3. Latest CI on main succeeded for both workflows: `gh run list --workflow ci.yml --branch main --limit 1 --json conclusion,headSha,event`, and the same for `audit.yml`. `headSha` must match `origin/main`, `conclusion` must be `success`.
+   `audit.yml` is path-filtered (Cargo files and itself), so its latest run is often on an older commit. In that case a `workflow_dispatch` run on `main` is accepted: show the user the exact command `gh workflow run audit.yml --ref main` and wait for their yes in their own message (it prompts), then wait for that run (`gh run list --workflow audit.yml --branch main --event workflow_dispatch --limit 1 --json conclusion,headSha,status`) to finish with `success` on `origin/main`'s SHA. Do not dispatch without the yes; on failure, stop.
 4. CHANGELOG `[Unreleased]` is non-empty and `Cargo.toml` is still at the previous version.
 5. The tag does not exist: `git tag -l vX.Y.Z` is empty and `git ls-remote --tags origin vX.Y.Z` is empty.
 6. The version is not on crates.io: `curl -s -o /dev/null -w '%{http_code}' -A 'git-nav-release-check' https://crates.io/api/v1/crates/git-nav/X.Y.Z` must print 404.

@@ -7,6 +7,29 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Changed
+
+- The `gnav` function calls `git-nav` by name (`command git-nav`) when the
+  first `git-nav` on `PATH` is this binary, so it keeps working after the
+  binary moves (for example `brew upgrade`). Otherwise it still bakes the
+  quoted absolute path. Re-run `--install-shell`, or reload the `--init` line,
+  to pick it up.
+
+### Fixed
+
+- The fish `gnav` wrapper handles a destination path that contains a newline
+  (it was split into several `cd` arguments).
+- The short SHA is readable on the selected row (it was dark grey on the dark
+  grey highlight).
+
+### Security
+
+- The scanner no longer opens device nodes that a repository's `.git` or
+  `commondir` points to.
+- `SECURITY.md` documents the remaining known limits: grouping can reach a
+  repository outside the root, races with a hostile local writer, and no
+  timeout on stalled network filesystems.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added

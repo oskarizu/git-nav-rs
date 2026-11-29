@@ -90,6 +90,54 @@ fn adversarial_dir_names_are_not_expanded_or_executed() {
 }
 
 #[test]
+fn destination_with_newline_round_trips() {
+    let t = tempfile::tempdir().unwrap();
+    let dest = t.path().join("one\ntwo");
+    fs::create_dir(&dest).unwrap();
+    let exe = t.path().join("git-nav");
+    fs::write(&exe, "#!/bin/sh\nprintf '%s\\n' \"$GN_DEST\"\n").unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    let failing = t.path().join("fail-nav");
+    fs::write(&failing, "#!/bin/sh\nprintf '%s\\n' \"$GN_DEST\"\nexit 3\n").unwrap();
+    fs::set_permissions(&failing, fs::Permissions::from_mode(0o755)).unwrap();
+    let want = fs::canonicalize(&dest).unwrap();
+    for shell in ["bash", "zsh", "fish"] {
+        if !have(shell) {
+            eprintln!("skipping {shell}: not installed");
+            continue;
+        }
+        let pwd = if shell == "fish" {
+            "(pwd -P | string collect)"
+        } else {
+            "\"$(pwd -P)\""
+        };
+        let run = |exe: &Path| {
+            let script = format!(
+                "{}\ngnav go\nprintf '|%s' {pwd}\n",
+                init_snippet_for(shell, exe).unwrap()
+            );
+            let out = Command::new(shell)
+                .arg("-c")
+                .arg(&script)
+                .current_dir(t.path())
+                .env("GN_DEST", &dest)
+                .output()
+                .unwrap();
+            (
+                String::from_utf8_lossy(&out.stdout).to_string(),
+                String::from_utf8_lossy(&out.stderr).to_string(),
+            )
+        };
+        let (got, err) = run(&exe);
+        assert_eq!(got, format!("|{}", want.display()), "{shell}: {err}");
+        // A failing git-nav must not cd.
+        let (got, err) = run(&failing);
+        let start = fs::canonicalize(t.path()).unwrap();
+        assert_eq!(got, format!("|{}", start.display()), "{shell}: {err}");
+    }
+}
+
+#[test]
 fn leading_dash_command_word_resolves_exactly() {
     for shell in ["bash", "zsh"] {
         if !have(shell) {
