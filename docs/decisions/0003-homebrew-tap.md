@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-29
+- Amended: 2026-12-01 (tap clone location described relative to this repo instead of as an absolute local path)
 - Supersedes: none (fulfils the deferred Homebrew note in 0001; extends the 0002 runbook)
 
 ## Context
@@ -10,7 +11,7 @@ Phase 4 adds `brew install` without a Rust toolchain. Release assets are already
 
 ## Decision
 
-- A tap repo `oskarizu/homebrew-tap` (MIT, local clone at `~/projects/dev/oskarizu/homebrew-tap`, under the folder matching the GitHub owner) holds `Formula/git-nav.rb`. Users run `brew install oskarizu/tap/git-nav`.
+- A tap repo `oskarizu/homebrew-tap` (MIT, local clone by default at `../homebrew-tap`, next to the git-nav-rs clone) holds `Formula/git-nav.rb`. Users run `brew install oskarizu/tap/git-nav`.
 - The formula installs the prebuilt release tarballs, one per OS and CPU (macOS arm64/Intel, Linux arm64/x86_64), with literal URLs under `https://github.com/oskarizu/git-nav-rs/releases/download/vX.Y.Z/` and a sha256 each. It declares `license any_of: ["MIT", "Apache-2.0"]`, `livecheck` with `strategy :github_latest`, and caveats for the `gnav` wrapper (`eval "$(git-nav --init zsh)"` or `git-nav --install-shell`), the pinned absolute path after a relative PATH entry or another `git-nav` ahead on PATH, and the glibc 2.35 floor on Linux. `brew test` checks `git-nav --version`, a real non-terminal run that selects a repo and prints its path on stdout, and that `--init zsh` contains `gnav()`.
 - The formula is bumped from `/release` as a new step 6b inside action list B, so a release still needs exactly two user yeses. `scripts/bump-formula.sh X.Y.Z` (stable versions only) downloads the four tarballs, checks each `.sha256`, runs `gh attestation verify` with `--signer-workflow oskarizu/git-nav-rs/.github/workflows/release.yml`, `--source-ref refs/tags/vX.Y.Z` and `--deny-self-hosted-runners`, then renders the formula from a template. The user's own push of a `bump/git-nav-X.Y.Z` branch opens the pull request, so tap CI runs normally. The pull request is squash-merged with `--match-head-commit`.
 - Every formula bump gets a hardener pass on its diff inside `/release`.
